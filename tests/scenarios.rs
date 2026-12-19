@@ -257,9 +257,59 @@ fn an_empty_vm_is_proposed_for_quitting() {
     let findings = evaluate(&s, &Config::default());
     let f = findings
         .iter()
-        .find(|f| f.id == "docker:idle-vm")
+        .find(|f| f.id.starts_with("docker:idle-vm:900:"))
         .expect("idle vm finding");
     assert_eq!(f.action, Some(Action::QuitDockerDesktop));
+    assert_eq!(f.tier, Tier::Propose, "one check cannot know how long it was idle");
+}
+
+fn idle_docker(quiet_secs: u64, allowed: bool) -> Vec<swarmwatch::rules::Finding> {
+    let mut s = machine();
+    s.docker.as_mut().unwrap().containers.clear();
+    let obs = swarmwatch::rules::Observed {
+        docker_quiet_secs: Some(quiet_secs),
+        docker_auto_quit_allowed: allowed,
+        ..Default::default()
+    };
+    swarmwatch::rules::evaluate_observed(&s, &Config::default(), &obs)
+}
+
+fn docker_tier(findings: &[swarmwatch::rules::Finding]) -> Tier {
+    findings
+        .iter()
+        .find(|f| f.id.starts_with("docker:idle-vm"))
+        .map(|f| f.tier)
+        .unwrap()
+}
+
+#[test]
+fn docker_quiet_long_enough_is_quit_automatically_once_per_cooldown() {
+    assert_eq!(docker_tier(&idle_docker(31 * MIN, true)), Tier::Auto);
+    assert_eq!(
+        docker_tier(&idle_docker(10 * MIN, true)),
+        Tier::Propose,
+        "not quiet long enough"
+    );
+    assert_eq!(
+        docker_tier(&idle_docker(31 * MIN, false)),
+        Tier::Propose,
+        "within the cooldown"
+    );
+}
+
+#[test]
+fn docker_is_not_quiet_while_its_vm_or_a_client_works() {
+    use swarmwatch::rules::docker_is_quiet;
+    let cfg = Config::default();
+    let mut s = machine();
+    s.docker.as_mut().unwrap().containers.clear();
+    assert!(docker_is_quiet(&s, &cfg));
+    s.processes.iter_mut().find(|p| p.pid == 900).unwrap().cpu_percent = 80.0;
+    assert!(!docker_is_quiet(&s, &cfg), "a busy VM may be building");
+    s.processes.iter_mut().find(|p| p.pid == 900).unwrap().cpu_percent = 1.0;
+    s.processes
+        .push(p(4000, 650, "docker", &["/usr/local/bin/docker", "build", "."], MIN));
+    assert!(!docker_is_quiet(&s, &cfg), "a docker client is working");
 }
 
 #[test]

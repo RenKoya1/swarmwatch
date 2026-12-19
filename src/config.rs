@@ -25,6 +25,7 @@ pub struct Config {
     pub menu: MenuConfig,
     pub agent: AgentQueryConfig,
     pub history: HistoryConfig,
+    pub docker: DockerConfig,
     /// A run that spins one core alone, or uses no CPU and no disk, this long is called stuck.
     pub stuck_secs: u64,
     pub heavy_slot: HeavySlotConfig,
@@ -108,6 +109,28 @@ impl Default for Thresholds {
             memory_available_info: 0.10,
             memory_available_anomaly: 0.08,
             docker_busy_cpu_percent: 20.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DockerConfig {
+    /// Quit Docker Desktop after it has been quiet (no container, low VM CPU, no
+    /// docker client) this long, in seconds. 0 only proposes it.
+    pub auto_quit_idle_secs: u64,
+    /// VM CPU percent below which Docker counts as quiet.
+    pub idle_vm_cpu_percent: f32,
+    /// After an automatic quit, wait this long before quitting automatically again.
+    pub auto_quit_cooldown_secs: u64,
+}
+
+impl Default for DockerConfig {
+    fn default() -> Self {
+        DockerConfig {
+            auto_quit_idle_secs: 30 * 60,
+            idle_vm_cpu_percent: 15.0,
+            auto_quit_cooldown_secs: 6 * 3600,
         }
     }
 }
@@ -211,6 +234,7 @@ impl Default for Config {
             menu: MenuConfig::default(),
             agent: AgentQueryConfig::default(),
             history: HistoryConfig::default(),
+            docker: DockerConfig::default(),
             stuck_secs: 15 * 60,
             heavy_slot: HeavySlotConfig::default(),
             ai: AiConfig::default(),

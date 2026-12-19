@@ -9,7 +9,7 @@ use swarmwatch::diagnose::{diagnose, diagnosis_path};
 use swarmwatch::groups::{Group, top_by_cpu, top_by_memory};
 use swarmwatch::history;
 use swarmwatch::model::{Snapshot, human_bytes};
-use swarmwatch::rules::{Finding, Observed, Tier, evaluate_observed, is_anomalous, watched_roots};
+use swarmwatch::rules::{Finding, Observed, Tier, docker_is_quiet, evaluate_observed, is_anomalous, watched_roots};
 use swarmwatch::tracker::Tracker;
 use swarmwatch::util::{now_secs, run as run_command};
 use tao::event::{Event, StartCause};
@@ -166,10 +166,16 @@ fn worker(cfg: Config, rx: Receiver<Request>, publish: impl Fn(View)) {
     let mut tracker = Tracker::default();
     let mut today = TodayUsage::load(now_secs());
     let mut last_tick: Option<u64> = None;
+    let mut last_docker_quit: Option<u64> = None;
     loop {
         let s = collector.snapshot(&cfg);
         tracker.update(&s, &watched_roots(&s, &cfg));
-        let findings = evaluate_observed(&s, &cfg, &observed(&tracker, &s, &cfg));
+        tracker.docker_quiet_since = if docker_is_quiet(&s, &cfg) {
+            tracker.docker_quiet_since.or(Some(s.taken_at))
+        } else {
+            None
+        };
+        let findings = evaluate_observed(&s, &cfg, &observed(&tracker, &s, &cfg, last_docker_quit));
         if cfg.history.enabled {
             let dt = last_tick.map_or(cfg.interval_secs, |t| {
                 s.taken_at.saturating_sub(t).min(2 * cfg.interval_secs)
@@ -199,6 +205,9 @@ fn worker(cfg: Config, rx: Receiver<Request>, publish: impl Fn(View)) {
             for f in due {
                 attempted.insert(f.id.clone());
                 if apply(f, &s).is_ok() {
+                    if f.id.starts_with("docker:idle-vm") {
+                        last_docker_quit = Some(s.taken_at);
+                    }
                     freed += f.reclaim_bytes;
                     count += 1;
                     cleaned.insert(0, f.title.clone());
@@ -243,7 +252,7 @@ fn worker(cfg: Config, rx: Receiver<Request>, publish: impl Fn(View)) {
             Ok(Request::Diagnose) => start_diagnosis = !diagnosing,
             Ok(Request::Apply(id)) => {
                 let fresh = collector.snapshot(&cfg);
-                let obs = observed(&tracker, &fresh, &cfg);
+                let obs = observed(&tracker, &fresh, &cfg, last_docker_quit);
                 match evaluate_observed(&fresh, &cfg, &obs).into_iter().find(|f| f.id == id) {
                     Some(f) => match apply(&f, &fresh) {
                         Ok(msg) => notify(&format!("{} — {msg}", f.title)),
@@ -266,9 +275,12 @@ fn worker(cfg: Config, rx: Receiver<Request>, publish: impl Fn(View)) {
     }
 }
 
-fn observed(tracker: &Tracker, s: &Snapshot, cfg: &Config) -> Observed {
+fn observed(tracker: &Tracker, s: &Snapshot, cfg: &Config, last_docker_quit: Option<u64>) -> Observed {
     Observed {
         activity: tracker.activities(s.taken_at, cfg.stuck_secs),
+        docker_quiet_secs: tracker.docker_quiet_since.map(|t| s.taken_at.saturating_sub(t)),
+        docker_auto_quit_allowed: last_docker_quit
+            .is_none_or(|t| s.taken_at.saturating_sub(t) >= cfg.docker.auto_quit_cooldown_secs),
         ..Observed::default()
     }
 }

@@ -23,7 +23,7 @@ A macOS menu bar app for people who run many AI coding agents at once (Claude Co
 - **Proposes, and acts only on your click:**
   - test runs and heavy-run slots held longer than 20 minutes or judged stuck, noting when a run names no test files and so runs the whole suite;
   - a Docker VM that holds a lot of memory for quiet containers (stopping them also sets their restart policy to `no`);
-  - an empty Docker VM (quit Docker Desktop).
+  - an empty Docker VM (quit Docker Desktop). After 30 quiet minutes (no container, VM CPU under 15%, no docker client running) it is quit automatically, at most once per 6 hours, so a Docker something keeps relaunching is proposed instead of fought.
 - **Explains.** When load or memory stays above the thresholds for `trigger_after_checks` checks, it runs your AI CLI (`claude -p` by default) on a compact, redacted summary. The AI answers with the bottleneck, which proposals to approve, and how to work differently. The AI never runs actions itself.
 - **Keeps a journal** of every action in `~/Library/Application Support/swarmwatch/journal.jsonl`.
 

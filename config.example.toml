@@ -59,6 +59,15 @@ docker_busy_cpu_percent = 20.0
 top_owners = 6
 notifications = true
 
+[docker]
+# Quit Docker Desktop after it has been quiet this long (seconds): no container,
+# VM below idle_vm_cpu_percent, and no docker client running. 0 only proposes it.
+auto_quit_idle_secs = 1800
+idle_vm_cpu_percent = 15.0
+# After an automatic quit, wait this long before quitting automatically again,
+# so a Docker that something keeps relaunching is proposed instead of fought.
+auto_quit_cooldown_secs = 21600
+
 [history]
 enabled = true
 # Day files older than this are deleted.

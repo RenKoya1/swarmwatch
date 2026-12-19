@@ -53,6 +53,9 @@ pub struct Observed {
     pub activity: HashMap<Key, Activity>,
     /// How long Docker's VM has been quiet with no container.
     pub docker_quiet_secs: Option<u64>,
+    /// False within `docker.auto_quit_cooldown_secs` of the last automatic quit, so a
+    /// Docker that something keeps relaunching is proposed instead of fought.
+    pub docker_auto_quit_allowed: bool,
     /// How long Spotlight's indexers have been busy.
     pub spotlight_busy_secs: Option<u64>,
 }
@@ -92,7 +95,7 @@ pub fn evaluate_observed(s: &Snapshot, cfg: &Config, obs: &Observed) -> Vec<Find
     long_slot_holds(s, cfg, obs, &mut out);
     long_test_runs(s, cfg, obs, &held, &mut out);
     duplicate_test_runs(s, cfg, &mut out);
-    docker_vm(s, cfg, &mut out);
+    docker_vm(s, cfg, obs, &mut out);
     pressure(s, cfg, &mut out);
     out.extend(problem_findings(s));
     out.sort_by(|a, b| a.tier.cmp(&b.tier).then(b.reclaim_bytes.cmp(&a.reclaim_bytes)));
@@ -354,7 +357,27 @@ fn long_test_runs(s: &Snapshot, cfg: &Config, obs: &Observed, held: &HashSet<u32
     }
 }
 
-fn docker_vm(s: &Snapshot, cfg: &Config, out: &mut Vec<Finding>) {
+/// Docker with nothing to do: a VM with no container, little CPU, and no
+/// docker client running (a build or pull may not show in `docker ps`).
+pub fn docker_is_quiet(s: &Snapshot, cfg: &Config) -> bool {
+    let Some(d) = &s.docker else { return false };
+    if !d.containers_known || !d.containers.is_empty() {
+        return false;
+    }
+    let vm_cpu: f32 = d
+        .vm_pid
+        .map(|pid| s.tree(pid).iter().map(|p| p.cpu_percent).sum())
+        .unwrap_or(0.0);
+    let client_running = s.processes.iter().any(|p| {
+        let exe = p.cmd.first().map(String::as_str).unwrap_or(&p.name);
+        let base = exe.rsplit('/').next().unwrap_or(exe);
+        !exe.contains("Docker.app/Contents/MacOS/")
+            && matches!(base, "docker" | "docker-compose" | "docker-buildx" | "com.docker.cli")
+    });
+    vm_cpu < cfg.docker.idle_vm_cpu_percent && !client_running
+}
+
+fn docker_vm(s: &Snapshot, cfg: &Config, obs: &Observed, out: &mut Vec<Finding>) {
     let Some(d) = &s.docker else { return };
     if d.vm_bytes < cfg.docker_vm_min_bytes || !d.containers_known {
         return;
@@ -362,12 +385,28 @@ fn docker_vm(s: &Snapshot, cfg: &Config, out: &mut Vec<Finding>) {
     let used: u64 = d.containers.iter().map(|c| c.mem_bytes).sum();
     let cpu: f32 = d.containers.iter().map(|c| c.cpu_percent).sum();
     if d.containers.is_empty() {
+        let quiet = obs.docker_quiet_secs.unwrap_or(0);
+        let auto = cfg.docker.auto_quit_idle_secs > 0
+            && quiet >= cfg.docker.auto_quit_idle_secs
+            && obs.docker_auto_quit_allowed;
+        let vm_started = d.vm_pid.and_then(|pid| s.process(pid)).map_or(0, |p| p.started_at);
+        let idle_note = if quiet > 0 {
+            format!(", quiet for {}", human_duration(quiet))
+        } else {
+            String::new()
+        };
         out.push(Finding {
-            id: "docker:idle-vm".into(),
-            tier: Tier::Propose,
-            title: format!("Docker VM holds {} with no container running", human_bytes(d.vm_bytes)),
+            id: format!("docker:idle-vm:{}:{vm_started}", d.vm_pid.unwrap_or(0)),
+            tier: if auto { Tier::Auto } else { Tier::Propose },
+            title: format!(
+                "Docker VM holds {} with no container running{idle_note}",
+                human_bytes(d.vm_bytes)
+            ),
             detail: "Quitting Docker Desktop returns the memory; open it again when a container is needed.".into(),
-            summary: format!("Docker VM holds {} with no container running", human_bytes(d.vm_bytes)),
+            summary: format!(
+                "Docker VM holds {} with no container running{idle_note}",
+                human_bytes(d.vm_bytes)
+            ),
             action: Some(Action::QuitDockerDesktop),
             reclaim_bytes: d.vm_bytes,
         });
