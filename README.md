@@ -25,6 +25,7 @@ A macOS menu bar app for people who run many AI coding agents at once (Claude Co
   - a Docker VM that holds a lot of memory for quiet containers (stopping them also sets their restart policy to `no`);
   - worktrees whose work has landed: every commit in a base ref (cherry-picks count), no uncommitted or untracked files, no process inside, untouched for an hour, not detached. Removal re-checks all of this first, runs your configured command (git or Orca), and never uses `--force`;
   - package stores above 20 GB (prune), and low free disk;
+  - Spotlight indexing that stays busy for 10 minutes: lists the development folders it indexes (by indexed package.json count) and opens Spotlight's Search Privacy settings, the only way macOS offers to exclude a folder without sudo;
   - an empty Docker VM (quit Docker Desktop). After 30 quiet minutes (no container, VM CPU under 15%, no docker client running) it is quit automatically, at most once per 6 hours, so a Docker something keeps relaunching is proposed instead of fought.
 - **Explains.** When load or memory stays above the thresholds for `trigger_after_checks` checks, it runs your AI CLI (`claude -p` by default) on a compact, redacted summary. The AI answers with the bottleneck, which proposals to approve, and how to work differently. The AI never runs actions itself.
 - **Keeps a journal** of every action in `~/Library/Application Support/swarmwatch/journal.jsonl`.

@@ -112,6 +112,7 @@ pub fn evaluate_observed(s: &Snapshot, cfg: &Config, obs: &Observed) -> Vec<Find
     duplicate_test_runs(s, cfg, &mut out);
     docker_vm(s, cfg, obs, &mut out);
     disk_findings(s, cfg, &mut out);
+    spotlight(s, cfg, obs, &mut out);
     pressure(s, cfg, &mut out);
     out.extend(problem_findings(s));
     out.sort_by(|a, b| a.tier.cmp(&b.tier).then(b.reclaim_bytes.cmp(&a.reclaim_bytes)));
@@ -371,6 +372,60 @@ fn long_test_runs(s: &Snapshot, cfg: &Config, obs: &Observed, held: &HashSet<u32
             reclaim_bytes: tree_memory(s, p.pid),
         });
     }
+}
+
+/// CPU percent of Spotlight's indexing processes together.
+pub fn spotlight_cpu(s: &Snapshot) -> f32 {
+    s.processes
+        .iter()
+        .filter(|p| {
+            let base = p.name.rsplit('/').next().unwrap_or(&p.name);
+            matches!(base, "mds" | "mds_stores" | "mdworker" | "mdworker_shared" | "mdsync")
+        })
+        .map(|p| p.cpu_percent)
+        .sum()
+}
+
+fn spotlight(s: &Snapshot, cfg: &Config, obs: &Observed, out: &mut Vec<Finding>) {
+    let Some(busy) = obs
+        .spotlight_busy_secs
+        .filter(|b| cfg.spotlight.enabled && *b >= cfg.spotlight.busy_secs)
+    else {
+        return;
+    };
+    let indexed = s.disk.as_ref().map(|d| d.spotlight_indexed.clone()).unwrap_or_default();
+    let folders = if indexed.is_empty() {
+        "No large development folder was found in its index on the last scan.".to_string()
+    } else {
+        format!(
+            "Indexed development folders (package.json files): {}. Add them under System Settings > Spotlight > Search Privacy; macOS offers no command for it.",
+            indexed
+                .iter()
+                .map(|(f, n)| format!("{f} ({n})"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    out.push(Finding {
+        id: "spotlight:busy".into(),
+        tier: Tier::Propose,
+        title: format!(
+            "Spotlight indexing has used {:.0}% CPU for {}",
+            spotlight_cpu(s),
+            human_duration(busy)
+        ),
+        detail: folders,
+        summary: format!(
+            "Spotlight indexing has used {:.0}% CPU for {}; {} development folders with many package.json files are indexed",
+            spotlight_cpu(s),
+            human_duration(busy),
+            indexed.len()
+        ),
+        action: Some(Action::OpenUrl {
+            url: cfg.spotlight.settings_url.clone(),
+        }),
+        reclaim_bytes: 0,
+    });
 }
 
 fn disk_findings(s: &Snapshot, cfg: &Config, out: &mut Vec<Finding>) {

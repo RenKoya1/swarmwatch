@@ -498,3 +498,28 @@ fn overlapping_test_runs_are_reported_with_their_checkout() {
     assert!(dups[0].summary.contains("different checkouts"), "{}", dups[0].summary);
     assert!(!dups[0].summary.contains("/w/"), "no paths in the summary");
 }
+
+#[test]
+fn sustained_spotlight_load_lists_indexed_folders_and_opens_settings() {
+    let mut s = machine();
+    s.processes.push(Proc {
+        cpu_percent: 120.0,
+        ..p(5000, 1, "mds_stores", &["/System/.../mds_stores"], DAY)
+    });
+    s.disk = Some(swarmwatch::disk::DiskState {
+        spotlight_indexed: vec![("/Users/me/dev/repo".into(), 340)],
+        ..Default::default()
+    });
+    let cfg = Config::default();
+    let busy = |secs| swarmwatch::rules::Observed {
+        spotlight_busy_secs: Some(secs),
+        ..Default::default()
+    };
+    let none = swarmwatch::rules::evaluate_observed(&s, &cfg, &busy(5 * MIN));
+    assert!(!none.iter().any(|f| f.id == "spotlight:busy"), "not busy long enough");
+    let findings = swarmwatch::rules::evaluate_observed(&s, &cfg, &busy(12 * MIN));
+    let f = findings.iter().find(|f| f.id == "spotlight:busy").unwrap();
+    assert!(f.detail.contains("/Users/me/dev/repo (340)"), "{}", f.detail);
+    assert!(!f.summary.contains("/Users/"), "no paths to the AI: {}", f.summary);
+    assert!(matches!(f.action, Some(Action::OpenUrl { .. })));
+}

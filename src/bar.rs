@@ -11,7 +11,9 @@ use swarmwatch::groups::{Group, top_by_cpu, top_by_memory};
 use swarmwatch::history;
 use swarmwatch::model::{Snapshot, human_bytes};
 use swarmwatch::rules::Action;
-use swarmwatch::rules::{Finding, Observed, Tier, docker_is_quiet, evaluate_observed, is_anomalous, watched_roots};
+use swarmwatch::rules::{
+    Finding, Observed, Tier, docker_is_quiet, evaluate_observed, is_anomalous, spotlight_cpu, watched_roots,
+};
 use swarmwatch::tracker::Tracker;
 use swarmwatch::util::{now_secs, run as run_command};
 use tao::event::{Event, StartCause};
@@ -195,6 +197,11 @@ fn worker(cfg: Config, rx: Receiver<Request>, publish: impl Fn(View)) {
         } else {
             None
         };
+        tracker.spotlight_busy_since = if spotlight_cpu(&s) >= cfg.spotlight.busy_cpu_percent {
+            tracker.spotlight_busy_since.or(Some(s.taken_at))
+        } else {
+            None
+        };
         let findings = evaluate_observed(&s, &cfg, &observed(&tracker, &s, &cfg, last_docker_quit));
         if cfg.history.enabled {
             let dt = last_tick.map_or(cfg.interval_secs, |t| {
@@ -312,9 +319,9 @@ fn observed(tracker: &Tracker, s: &Snapshot, cfg: &Config, last_docker_quit: Opt
     Observed {
         activity: tracker.activities(s.taken_at, cfg.stuck_secs),
         docker_quiet_secs: tracker.docker_quiet_since.map(|t| s.taken_at.saturating_sub(t)),
+        spotlight_busy_secs: tracker.spotlight_busy_since.map(|t| s.taken_at.saturating_sub(t)),
         docker_auto_quit_allowed: last_docker_quit
             .is_none_or(|t| s.taken_at.saturating_sub(t) >= cfg.docker.auto_quit_cooldown_secs),
-        ..Observed::default()
     }
 }
 

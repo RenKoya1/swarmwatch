@@ -36,7 +36,36 @@ pub struct DiskState {
     pub total_bytes: u64,
     pub worktrees: Vec<WorktreeCandidate>,
     pub stores: Vec<StoreUsage>,
+    /// Development folders Spotlight indexes, with how many `package.json` files it holds for each.
+    #[serde(default)]
+    pub spotlight_indexed: Vec<(String, u64)>,
     pub errors: Vec<String>,
+}
+
+/// Folders (first `depth` path components) holding at least `min` indexed `package.json`
+/// files: a project's sources and node_modules that Spotlight re-indexes on every change.
+pub fn spotlight_indexed(depth: usize, min: u64) -> Vec<(String, u64)> {
+    let Ok(out) = run(
+        &["mdfind".into(), "-name".into(), "package.json".into()],
+        None,
+        Duration::from_secs(90),
+    ) else {
+        return Vec::new();
+    };
+    let mut counts: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    for line in out
+        .lines()
+        .filter(|l| l.ends_with("/package.json") && l.starts_with("/Users/"))
+    {
+        let parts: Vec<&str> = line.split('/').take(depth + 1).collect();
+        if parts.len() == depth + 1 {
+            *counts.entry(parts.join("/")).or_default() += 1;
+        }
+    }
+    let mut v: Vec<(String, u64)> = counts.into_iter().filter(|(_, n)| *n >= min).collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1));
+    v.truncate(8);
+    v
 }
 
 fn git(args: &[&str], secs: u64) -> Option<String> {
@@ -243,6 +272,11 @@ pub fn scan(s: &Snapshot, cfg: &Config) -> DiskState {
         total_bytes,
         worktrees,
         stores,
+        spotlight_indexed: if cfg.spotlight.enabled {
+            spotlight_indexed(cfg.spotlight.folder_depth, cfg.spotlight.min_package_files)
+        } else {
+            Vec::new()
+        },
         errors,
     }
 }

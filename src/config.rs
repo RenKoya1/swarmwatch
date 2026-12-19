@@ -27,6 +27,7 @@ pub struct Config {
     pub history: HistoryConfig,
     pub docker: DockerConfig,
     pub disk: DiskConfig,
+    pub spotlight: SpotlightConfig,
     /// A run that spins one core alone, or uses no CPU and no disk, this long is called stuck.
     pub stuck_secs: u64,
     pub heavy_slot: HeavySlotConfig,
@@ -110,6 +111,35 @@ impl Default for Thresholds {
             memory_available_info: 0.10,
             memory_available_anomaly: 0.08,
             docker_busy_cpu_percent: 20.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpotlightConfig {
+    pub enabled: bool,
+    /// Spotlight's processes (mds, mds_stores, mdworker) together above this CPU percent count as busy.
+    pub busy_cpu_percent: f32,
+    /// Busy this long (seconds) before suggesting exclusions.
+    pub busy_secs: u64,
+    /// Indexed folders are grouped at this many path components (e.g. 4 = /Users/me/dev/repo).
+    pub folder_depth: usize,
+    /// Only folders with at least this many indexed package.json files are listed.
+    pub min_package_files: u64,
+    /// Opened by the finding's button. macOS has no command to edit Spotlight's privacy list.
+    pub settings_url: String,
+}
+
+impl Default for SpotlightConfig {
+    fn default() -> Self {
+        SpotlightConfig {
+            enabled: true,
+            busy_cpu_percent: 80.0,
+            busy_secs: 10 * 60,
+            folder_depth: 5,
+            min_package_files: 20,
+            settings_url: "x-apple.systempreferences:com.apple.Spotlight-Settings.extension".into(),
         }
     }
 }
@@ -292,6 +322,7 @@ impl Default for Config {
             history: HistoryConfig::default(),
             docker: DockerConfig::default(),
             disk: DiskConfig::default(),
+            spotlight: SpotlightConfig::default(),
             stuck_secs: 15 * 60,
             heavy_slot: HeavySlotConfig::default(),
             ai: AiConfig::default(),

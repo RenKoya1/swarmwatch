@@ -83,6 +83,18 @@ du_timeout_secs = 120
 volume = "/System/Volumes/Data"
 min_free_ratio = 0.15
 
+[spotlight]
+enabled = true
+# Spotlight's processes together above this CPU percent count as busy...
+busy_cpu_percent = 80.0
+# ...and after this long (seconds) the indexed development folders are listed.
+busy_secs = 600
+# Indexed folders are grouped at this many path components (5 = /Users/me/dev/repo).
+folder_depth = 5
+min_package_files = 20
+# Opened by the finding's button; macOS has no command to edit Spotlight's privacy list.
+settings_url = "x-apple.systempreferences:com.apple.Spotlight-Settings.extension"
+
 [docker]
 # Quit Docker Desktop after it has been quiet this long (seconds): no container,
 # VM below idle_vm_cpu_percent, and no docker client running. 0 only proposes it.

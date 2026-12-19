@@ -83,6 +83,7 @@ fn config(repo: &Path) -> Config {
     cfg.disk.base_refs = vec!["main".into()];
     cfg.disk.worktree_min_idle_secs = 0;
     cfg.disk.home_store = false;
+    cfg.spotlight.enabled = false;
     cfg
 }
 
