@@ -6,9 +6,11 @@ use swarmwatch::actions::{apply, journal_path};
 use swarmwatch::collect::Collector;
 use swarmwatch::config::{Config, config_path};
 use swarmwatch::diagnose::{diagnose, diagnosis_path};
+use swarmwatch::disk::{self, DiskState};
 use swarmwatch::groups::{Group, top_by_cpu, top_by_memory};
 use swarmwatch::history;
 use swarmwatch::model::{Snapshot, human_bytes};
+use swarmwatch::rules::Action;
 use swarmwatch::rules::{Finding, Observed, Tier, docker_is_quiet, evaluate_observed, is_anomalous, watched_roots};
 use swarmwatch::tracker::Tracker;
 use swarmwatch::util::{now_secs, run as run_command};
@@ -167,8 +169,26 @@ fn worker(cfg: Config, rx: Receiver<Request>, publish: impl Fn(View)) {
     let mut today = TodayUsage::load(now_secs());
     let mut last_tick: Option<u64> = None;
     let mut last_docker_quit: Option<u64> = None;
+    let (disk_tx, disk_rx) = channel::<DiskState>();
+    let mut disk_state: Option<DiskState> = None;
+    let mut disk_scanning = false;
+    let mut last_disk_scan: Option<Instant> = None;
     loop {
-        let s = collector.snapshot(&cfg);
+        let mut s = collector.snapshot(&cfg);
+        if let Ok(d) = disk_rx.try_recv() {
+            disk_state = Some(d);
+            disk_scanning = false;
+        }
+        let scan_due = last_disk_scan.is_none_or(|t| t.elapsed() >= Duration::from_secs(cfg.disk.scan_interval_secs));
+        if scan_due && !disk_scanning {
+            disk_scanning = true;
+            last_disk_scan = Some(Instant::now());
+            let (s2, c2, tx) = (s.clone(), cfg.clone(), disk_tx.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(disk::scan(&s2, &c2));
+            });
+        }
+        s.disk = disk_state.clone();
         tracker.update(&s, &watched_roots(&s, &cfg));
         tracker.docker_quiet_since = if docker_is_quiet(&s, &cfg) {
             tracker.docker_quiet_since.or(Some(s.taken_at))
@@ -251,13 +271,26 @@ fn worker(cfg: Config, rx: Receiver<Request>, publish: impl Fn(View)) {
             Ok(Request::TogglePause) => paused = !paused,
             Ok(Request::Diagnose) => start_diagnosis = !diagnosing,
             Ok(Request::Apply(id)) => {
-                let fresh = collector.snapshot(&cfg);
+                let mut fresh = collector.snapshot(&cfg);
+                fresh.disk = disk_state.clone();
                 let obs = observed(&tracker, &fresh, &cfg, last_docker_quit);
                 match evaluate_observed(&fresh, &cfg, &obs).into_iter().find(|f| f.id == id) {
-                    Some(f) => match apply(&f, &fresh) {
-                        Ok(msg) => notify(&format!("{} — {msg}", f.title)),
-                        Err(e) => notify(&format!("Could not apply: {e}")),
-                    },
+                    Some(f) => {
+                        if let (Some(d), Some(Action::RemoveWorktree { path, .. })) = (disk_state.as_mut(), &f.action) {
+                            d.worktrees.retain(|w| &w.path != path);
+                        }
+                        // Removing a worktree or pruning a store can take minutes: keep the menu live.
+                        let notifications = cfg.menu.notifications;
+                        std::thread::spawn(move || {
+                            let text = match apply(&f, &fresh) {
+                                Ok(msg) => format!("{} — {msg}", f.title),
+                                Err(e) => format!("Could not apply: {e}"),
+                            };
+                            if notifications {
+                                crate::bar::notify(&text);
+                            }
+                        });
+                    }
                     None => notify("That finding no longer applies."),
                 }
             }

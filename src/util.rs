@@ -12,8 +12,17 @@ pub fn now_secs() -> u64 {
 
 /// Run `argv` with an optional stdin text and a hard deadline; returns stdout.
 pub fn run(argv: &[String], stdin: Option<&str>, timeout: Duration) -> Result<String> {
+    run_in(argv, None, stdin, timeout)
+}
+
+/// `run` in a working directory.
+pub fn run_in(argv: &[String], dir: Option<&str>, stdin: Option<&str>, timeout: Duration) -> Result<String> {
     let (program, args) = argv.split_first().ok_or_else(|| anyhow!("empty command"))?;
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    if let Some(dir) = dir {
+        command.current_dir(dir);
+    }
+    let mut child = command
         .args(args)
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())

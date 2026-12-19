@@ -59,6 +59,30 @@ docker_busy_cpu_percent = 20.0
 top_owners = 6
 notifications = true
 
+[disk]
+# Seconds between worktree and package-store scans (git and du are slow).
+scan_interval_secs = 1800
+# Repositories to check, besides those running processes work in.
+repos = []
+discover_repos = true
+# A worktree has landed when every commit is in one of these refs (cherry-picks count).
+base_refs = ["origin/main", "origin/HEAD"]
+# Only worktrees git has not touched for this long (seconds).
+worktree_min_idle_secs = 3600
+# Detached-HEAD worktrees are often release or deploy trees kept on purpose.
+include_detached = false
+# {repo} and {path} are filled in. --force is refused. Orca users:
+# ["orca", "worktree", "rm", "--worktree", "path:{path}"]
+worktree_remove_command = ["git", "-C", "{repo}", "worktree", "remove", "{path}"]
+# Extra package stores to measure; each repo's node_modules/.pnpm-store is found automatically.
+stores = []
+home_store = true
+store_max_bytes = 21474836480
+store_prune_command = ["pnpm", "store", "prune"]
+du_timeout_secs = 120
+volume = "/System/Volumes/Data"
+min_free_ratio = 0.15
+
 [docker]
 # Quit Docker Desktop after it has been quiet this long (seconds): no container,
 # VM below idle_vm_cpu_percent, and no docker client running. 0 only proposes it.

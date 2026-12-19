@@ -92,6 +92,9 @@ pub struct Snapshot {
     /// Pids launchd runs as jobs: their parent is pid 1 by design, not because it exited.
     pub launchd_jobs: Vec<u32>,
     pub docker: Option<DockerState>,
+    /// Latest worktree and store scan; filled in by the caller, as it is slow.
+    #[serde(default)]
+    pub disk: Option<crate::disk::DiskState>,
     /// Integrations that failed during this snapshot, for display.
     pub problems: Vec<String>,
 }

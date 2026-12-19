@@ -26,6 +26,7 @@ pub struct Config {
     pub agent: AgentQueryConfig,
     pub history: HistoryConfig,
     pub docker: DockerConfig,
+    pub disk: DiskConfig,
     /// A run that spins one core alone, or uses no CPU and no disk, this long is called stuck.
     pub stuck_secs: u64,
     pub heavy_slot: HeavySlotConfig,
@@ -109,6 +110,61 @@ impl Default for Thresholds {
             memory_available_info: 0.10,
             memory_available_anomaly: 0.08,
             docker_busy_cpu_percent: 20.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiskConfig {
+    /// Seconds between worktree and store scans (git and du are slow).
+    pub scan_interval_secs: u64,
+    /// Repositories to look at, besides those agents are working in.
+    pub repos: Vec<String>,
+    /// Also look at the repositories running processes work in.
+    pub discover_repos: bool,
+    /// A worktree counts as landed when all its commits are in one of these refs.
+    pub base_refs: Vec<String>,
+    /// Worktrees git has not touched for this long are candidates.
+    pub worktree_min_idle_secs: u64,
+    /// Also propose detached-HEAD worktrees (often release or deploy trees kept on purpose).
+    pub include_detached: bool,
+    /// `{repo}` and `{path}` are replaced; never add --force.
+    pub worktree_remove_command: Vec<String>,
+    /// Extra package stores to measure.
+    pub stores: Vec<String>,
+    /// Also measure pnpm's store in the home folder.
+    pub home_store: bool,
+    /// Stores above this size are proposed for pruning.
+    pub store_max_bytes: u64,
+    /// Runs in the store's project directory.
+    pub store_prune_command: Vec<String>,
+    pub du_timeout_secs: u64,
+    /// Filesystem to report free space for.
+    pub volume: String,
+    /// Report when less than this share of the disk is free.
+    pub min_free_ratio: f64,
+}
+
+impl Default for DiskConfig {
+    fn default() -> Self {
+        DiskConfig {
+            scan_interval_secs: 30 * 60,
+            repos: Vec::new(),
+            discover_repos: true,
+            base_refs: vec!["origin/main".into(), "origin/HEAD".into()],
+            worktree_min_idle_secs: 3600,
+            include_detached: false,
+            worktree_remove_command: ["git", "-C", "{repo}", "worktree", "remove", "{path}"]
+                .map(String::from)
+                .to_vec(),
+            stores: Vec::new(),
+            home_store: true,
+            store_max_bytes: 20 * 1024 * 1024 * 1024,
+            store_prune_command: vec!["pnpm".into(), "store".into(), "prune".into()],
+            du_timeout_secs: 120,
+            volume: "/System/Volumes/Data".into(),
+            min_free_ratio: 0.15,
         }
     }
 }
@@ -235,6 +291,7 @@ impl Default for Config {
             agent: AgentQueryConfig::default(),
             history: HistoryConfig::default(),
             docker: DockerConfig::default(),
+            disk: DiskConfig::default(),
             stuck_secs: 15 * 60,
             heavy_slot: HeavySlotConfig::default(),
             ai: AiConfig::default(),

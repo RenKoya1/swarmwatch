@@ -4,6 +4,7 @@ pub mod classify;
 pub mod collect;
 pub mod config;
 pub mod diagnose;
+pub mod disk;
 pub mod docker;
 pub mod groups;
 pub mod heavyslot;

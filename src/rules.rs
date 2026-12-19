@@ -30,6 +30,21 @@ pub enum Action {
         names: Vec<String>,
     },
     QuitDockerDesktop,
+    /// Run the configured removal command, after re-checking the worktree is clean and unused.
+    RemoveWorktree {
+        path: String,
+        /// The configured removal command with `{repo}` and `{path}` filled in.
+        command: Vec<String>,
+    },
+    /// Run the configured prune command in the store's project directory.
+    PruneStore {
+        path: String,
+        run_in: String,
+        command: Vec<String>,
+    },
+    OpenUrl {
+        url: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -96,6 +111,7 @@ pub fn evaluate_observed(s: &Snapshot, cfg: &Config, obs: &Observed) -> Vec<Find
     long_test_runs(s, cfg, obs, &held, &mut out);
     duplicate_test_runs(s, cfg, &mut out);
     docker_vm(s, cfg, obs, &mut out);
+    disk_findings(s, cfg, &mut out);
     pressure(s, cfg, &mut out);
     out.extend(problem_findings(s));
     out.sort_by(|a, b| a.tier.cmp(&b.tier).then(b.reclaim_bytes.cmp(&a.reclaim_bytes)));
@@ -354,6 +370,86 @@ fn long_test_runs(s: &Snapshot, cfg: &Config, obs: &Observed, held: &HashSet<u32
             }),
             reclaim_bytes: tree_memory(s, p.pid),
         });
+    }
+}
+
+fn disk_findings(s: &Snapshot, cfg: &Config, out: &mut Vec<Finding>) {
+    let Some(d) = &s.disk else { return };
+    for w in &d.worktrees {
+        let name = w.path.rsplit('/').next().unwrap_or(&w.path);
+        out.push(Finding {
+            id: format!("worktree:{}", crate::testruns::checkout_id(&w.path)),
+            tier: Tier::Propose,
+            title: format!("Landed worktree {} is clean and unused", trim_to(name, 50)),
+            detail: format!(
+                "{} on {} has all its commits in {}, no uncommitted or untracked files, no process inside, untouched for {}{}.",
+                w.path,
+                w.branch,
+                w.merged_into,
+                human_duration(w.idle_secs),
+                if w.has_node_modules { ", with its own node_modules" } else { "" }
+            ),
+            summary: format!(
+                "A worktree whose commits have all landed is clean, unused and untouched for {}{}",
+                human_duration(w.idle_secs),
+                if w.has_node_modules { ", with its own node_modules" } else { "" }
+            ),
+            action: Some(Action::RemoveWorktree {
+                path: w.path.clone(),
+                command: crate::disk::removal_command(&cfg.disk.worktree_remove_command, &w.repo, &w.path),
+            }),
+            reclaim_bytes: 0,
+        });
+    }
+    for st in d.stores.iter().filter(|st| st.bytes > cfg.disk.store_max_bytes) {
+        out.push(Finding {
+            id: format!("store:{}", crate::testruns::checkout_id(&st.path)),
+            tier: Tier::Propose,
+            title: format!("Package store holds {}", human_bytes(st.bytes)),
+            detail: format!(
+                "{} is {}. Pruning removes packages no project here references; another project may download some again.",
+                st.path,
+                human_bytes(st.bytes)
+            ),
+            summary: format!("A package store holds {}", human_bytes(st.bytes)),
+            action: Some(Action::PruneStore {
+                path: st.path.clone(),
+                run_in: st.run_in.clone(),
+                command: st.prune_command.clone(),
+            }),
+            reclaim_bytes: 0,
+        });
+    }
+    if d.total_bytes > 0 && (d.free_bytes as f64 / d.total_bytes as f64) < cfg.disk.min_free_ratio {
+        out.push(Finding {
+            id: "disk:low".into(),
+            tier: Tier::Info,
+            title: format!(
+                "Disk: {} free of {}",
+                human_bytes(d.free_bytes),
+                human_bytes(d.total_bytes)
+            ),
+            detail: format!(
+                "{} landed worktrees and {} large stores are listed above.",
+                d.worktrees.len(),
+                d.stores.iter().filter(|st| st.bytes > cfg.disk.store_max_bytes).count()
+            ),
+            summary: format!(
+                "Disk {} free of {}",
+                human_bytes(d.free_bytes),
+                human_bytes(d.total_bytes)
+            ),
+            action: None,
+            reclaim_bytes: 0,
+        });
+    }
+}
+
+fn trim_to(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(max).collect::<String>())
     }
 }
 

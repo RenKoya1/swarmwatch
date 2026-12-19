@@ -34,6 +34,9 @@ enum Cmd {
     Check {
         #[arg(long)]
         json: bool,
+        /// Also scan worktrees, package stores and free disk (slow: git and du).
+        #[arg(long)]
+        disk: bool,
     },
     /// Stop leftovers in the automatic tier. Dry run unless --apply.
     Reap {
@@ -148,8 +151,11 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Check { json } => {
-            let s = Collector::new().snapshot(&cfg);
+        Cmd::Check { json, disk } => {
+            let mut s = Collector::new().snapshot(&cfg);
+            if disk {
+                s.disk = Some(swarmwatch::disk::scan(&s, &cfg));
+            }
             let findings = evaluate(&s, &cfg);
             if json {
                 println!("{}", serde_json::to_string_pretty(&findings)?);
@@ -186,7 +192,10 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Apply { id } => {
-            let s = Collector::new().snapshot(&cfg);
+            let mut s = Collector::new().snapshot(&cfg);
+            if id.starts_with("worktree:") || id.starts_with("store:") {
+                s.disk = Some(swarmwatch::disk::scan(&s, &cfg));
+            }
             let Some(f) = evaluate(&s, &cfg).into_iter().find(|f| f.id == id) else {
                 bail!("no current finding with id {id}");
             };

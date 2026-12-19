@@ -103,6 +103,7 @@ impl Collector {
             slot_capacity: slots.capacity,
             slots_unreadable,
             launchd_jobs: launchd_job_pids(),
+            disk: None,
             docker,
             problems,
         }

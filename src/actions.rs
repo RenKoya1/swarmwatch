@@ -54,9 +54,28 @@ pub fn apply(finding: &Finding, fresh: &Snapshot) -> Result<String> {
             docker::stop_containers(names).map(|_| format!("stopped {} container(s)", names.len()))
         }
         Some(Action::QuitDockerDesktop) => docker::quit_desktop().map(|_| "quit Docker Desktop".to_string()),
+        Some(Action::RemoveWorktree { path, command }) => remove_worktree(fresh, path, command),
+        Some(Action::PruneStore { path, run_in, command }) => {
+            crate::util::run_in(command, Some(run_in), None, Duration::from_secs(1800))
+                .map(|_| format!("pruned the store at {path}"))
+        }
+        Some(Action::OpenUrl { url }) => crate::util::run(&["open".into(), url.clone()], None, Duration::from_secs(20))
+            .map(|_| "opened the settings".to_string()),
     };
     journal(finding, &result);
     result
+}
+
+/// Re-checks the worktree against this moment, then runs the configured removal command.
+pub fn remove_worktree(fresh: &Snapshot, path: &str, command: &[String]) -> Result<String> {
+    if command.iter().any(|a| a == "--force" || a == "-f") {
+        bail!("refusing a worktree removal command with --force");
+    }
+    if let Err(why) = crate::disk::removable_now(fresh, path) {
+        bail!("kept {path}: {why}");
+    }
+    crate::util::run(command, None, Duration::from_secs(1800))?;
+    Ok(format!("removed worktree {path}"))
 }
 
 pub fn journal(finding: &Finding, result: &Result<String>) {
