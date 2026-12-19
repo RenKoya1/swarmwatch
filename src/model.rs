@@ -18,6 +18,9 @@ pub struct Proc {
     /// Nearest ancestor of `cwd` holding `.git`: the checkout the process works in.
     #[serde(default)]
     pub repo_root: Option<String>,
+    /// Bytes read from and written to disk since start; 0 when unreadable.
+    #[serde(default)]
+    pub disk_io_bytes: u64,
 }
 
 impl Proc {

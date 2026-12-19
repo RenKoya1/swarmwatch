@@ -24,6 +24,9 @@ pub struct Config {
     pub thresholds: Thresholds,
     pub menu: MenuConfig,
     pub agent: AgentQueryConfig,
+    pub history: HistoryConfig,
+    /// A run that spins one core alone, or uses no CPU and no disk, this long is called stuck.
+    pub stuck_secs: u64,
     pub heavy_slot: HeavySlotConfig,
     pub ai: AiConfig,
 }
@@ -109,6 +112,26 @@ impl Default for Thresholds {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HistoryConfig {
+    pub enabled: bool,
+    /// Day files older than this are deleted.
+    pub retention_days: u64,
+    /// Owners kept per record, busiest first.
+    pub owners_per_record: usize,
+}
+
+impl Default for HistoryConfig {
+    fn default() -> Self {
+        HistoryConfig {
+            enabled: true,
+            retention_days: 14,
+            owners_per_record: 15,
+        }
+    }
+}
+
 /// What `swarmwatch should-run` and the MCP tool tell other agents.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -187,6 +210,8 @@ impl Default for Config {
             thresholds: Thresholds::default(),
             menu: MenuConfig::default(),
             agent: AgentQueryConfig::default(),
+            history: HistoryConfig::default(),
+            stuck_secs: 15 * 60,
             heavy_slot: HeavySlotConfig::default(),
             ai: AiConfig::default(),
         }

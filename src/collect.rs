@@ -53,8 +53,12 @@ impl Collector {
                 let repo_root = cwd
                     .as_ref()
                     .and_then(|c| roots.entry(c.clone()).or_insert_with(|| repo_root_of(c)).clone());
+                let usage = pidrusage::<RUsageInfoV2>(pid as i32).ok();
                 Proc {
                     repo_root,
+                    disk_io_bytes: usage
+                        .as_ref()
+                        .map_or(0, |r| r.ri_diskio_bytesread + r.ri_diskio_byteswritten),
                     pid,
                     ppid: p.parent().map(|pp| pp.as_u32()).unwrap_or(0),
                     name: p.name().to_string_lossy().into_owned(),
@@ -64,7 +68,7 @@ impl Collector {
                     cpu_percent: p.cpu_usage(),
                     cpu_time_ms: p.accumulated_cpu_time(),
                     rss_bytes: p.memory(),
-                    footprint_bytes: pidrusage::<RUsageInfoV2>(pid as i32).ok().map(|r| r.ri_phys_footprint),
+                    footprint_bytes: usage.as_ref().map(|r| r.ri_phys_footprint),
                 }
             })
             .collect();

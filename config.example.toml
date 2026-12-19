@@ -10,6 +10,9 @@ orphan_min_age_secs = 3600
 # Test runs and heavy-run slots older than this (seconds) are proposed for review.
 long_test_secs = 1200
 long_slot_secs = 1200
+# A run that spins one core alone (no disk I/O, no new processes), or uses no CPU and
+# no disk at all, for this long (seconds) is reported as possibly stuck.
+stuck_secs = 900
 # Report a Docker VM holding at least this many bytes.
 docker_vm_min_bytes = 8589934592
 
@@ -55,6 +58,13 @@ docker_busy_cpu_percent = 20.0
 # Owners listed under CPU and under memory.
 top_owners = 6
 notifications = true
+
+[history]
+enabled = true
+# Day files older than this are deleted.
+retention_days = 14
+# Owners kept per record, busiest first.
+owners_per_record = 15
 
 [agent]
 # `should-run` and the MCP tool tell agents to wait above this 1-minute load per core.

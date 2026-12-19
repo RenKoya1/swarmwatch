@@ -7,9 +7,11 @@ use swarmwatch::collect::Collector;
 use swarmwatch::config::{Config, config_path};
 use swarmwatch::diagnose::{diagnose, diagnosis_path};
 use swarmwatch::groups::{Group, top_by_cpu, top_by_memory};
+use swarmwatch::history;
 use swarmwatch::model::{Snapshot, human_bytes};
-use swarmwatch::rules::{Finding, Tier, evaluate, is_anomalous};
-use swarmwatch::util::run as run_command;
+use swarmwatch::rules::{Finding, Observed, Tier, evaluate_observed, is_anomalous, watched_roots};
+use swarmwatch::tracker::Tracker;
+use swarmwatch::util::{now_secs, run as run_command};
 use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
@@ -25,6 +27,8 @@ struct View {
     cleaned: Vec<String>,
     diagnosis: Option<String>,
     paused: bool,
+    /// Today's busiest owners by CPU-hours.
+    today: Vec<(String, f64)>,
 }
 
 enum UiEvent {
@@ -159,9 +163,25 @@ fn worker(cfg: Config, rx: Receiver<Request>, publish: impl Fn(View)) {
     let mut paused = false;
     let (diag_tx, diag_rx) = channel::<Result<String>>();
     let mut diagnosing = false;
+    let mut tracker = Tracker::default();
+    let mut today = TodayUsage::load(now_secs());
+    let mut last_tick: Option<u64> = None;
     loop {
         let s = collector.snapshot(&cfg);
-        let findings = evaluate(&s, &cfg);
+        tracker.update(&s, &watched_roots(&s, &cfg));
+        let findings = evaluate_observed(&s, &cfg, &observed(&tracker, &s, &cfg));
+        if cfg.history.enabled {
+            let dt = last_tick.map_or(cfg.interval_secs, |t| {
+                s.taken_at.saturating_sub(t).min(2 * cfg.interval_secs)
+            });
+            let record = history::record(&s, &cfg, dt);
+            let _ = history::append(&record);
+            today.add(&record);
+            if last_tick.is_none() {
+                history::prune(cfg.history.retention_days, s.taken_at);
+            }
+        }
+        last_tick = Some(s.taken_at);
         let _ = swarmwatch::agentapi::write_state(&swarmwatch::agentapi::status_from(&s, &findings, &cfg));
         for f in findings.iter().filter(|f| f.id.starts_with("dup:")) {
             if announced.insert(f.id.clone()) {
@@ -212,15 +232,9 @@ fn worker(cfg: Config, rx: Receiver<Request>, publish: impl Fn(View)) {
         let cooled = last_diagnosis_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(cfg.ai.cooldown_secs));
         let want_auto = cfg.ai.enabled && anomalous_checks >= cfg.ai.trigger_after_checks && cooled;
 
-        publish(view(
-            &s,
-            &findings,
-            &cleaned,
-            diagnosis.clone(),
-            paused,
-            diagnosing,
-            &cfg,
-        ));
+        let mut v = view(&s, &findings, &cleaned, diagnosis.clone(), paused, diagnosing, &cfg);
+        v.today = today.top(3);
+        publish(v);
 
         let mut start_diagnosis = want_auto && !diagnosing;
         match rx.recv_timeout(Duration::from_secs(cfg.interval_secs)) {
@@ -229,7 +243,8 @@ fn worker(cfg: Config, rx: Receiver<Request>, publish: impl Fn(View)) {
             Ok(Request::Diagnose) => start_diagnosis = !diagnosing,
             Ok(Request::Apply(id)) => {
                 let fresh = collector.snapshot(&cfg);
-                match evaluate(&fresh, &cfg).into_iter().find(|f| f.id == id) {
+                let obs = observed(&tracker, &fresh, &cfg);
+                match evaluate_observed(&fresh, &cfg, &obs).into_iter().find(|f| f.id == id) {
                     Some(f) => match apply(&f, &fresh) {
                         Ok(msg) => notify(&format!("{} — {msg}", f.title)),
                         Err(e) => notify(&format!("Could not apply: {e}")),
@@ -251,6 +266,48 @@ fn worker(cfg: Config, rx: Receiver<Request>, publish: impl Fn(View)) {
     }
 }
 
+fn observed(tracker: &Tracker, s: &Snapshot, cfg: &Config) -> Observed {
+    Observed {
+        activity: tracker.activities(s.taken_at, cfg.stuck_secs),
+        ..Observed::default()
+    }
+}
+
+/// CPU-hours per owner for the current local day, kept in memory between checks.
+struct TodayUsage {
+    date: String,
+    cpu_hours: HashMap<String, f64>,
+}
+
+impl TodayUsage {
+    fn load(now: u64) -> TodayUsage {
+        let date = history::local_date_hour(now).0;
+        let summary = history::summarize(&date, &history::read_day(&date));
+        TodayUsage {
+            date,
+            cpu_hours: summary.cpu_hours.into_iter().collect(),
+        }
+    }
+
+    fn add(&mut self, r: &history::Record) {
+        let date = history::local_date_hour(r.t).0;
+        if date != self.date {
+            self.date = date;
+            self.cpu_hours.clear();
+        }
+        for (owner, pct, _) in &r.owners {
+            *self.cpu_hours.entry(owner.clone()).or_default() += *pct as f64 / 100.0 * r.dt as f64 / 3600.0;
+        }
+    }
+
+    fn top(&self, n: usize) -> Vec<(String, f64)> {
+        let mut v: Vec<(String, f64)> = self.cpu_hours.iter().map(|(k, h)| (k.clone(), *h)).collect();
+        v.sort_by(|a, b| b.1.total_cmp(&a.1));
+        v.truncate(n);
+        v
+    }
+}
+
 /// What the menu would show, with numbers rounded so small swings do not count as a change.
 fn menu_text(v: &View) -> String {
     let gib = |b: u64| (b as f64 / (1u64 << 30) as f64).round() as u64;
@@ -267,6 +324,9 @@ fn menu_text(v: &View) -> String {
         out.push_str(&format!("{}:{:?}:{}:{};", f.id, f.tier, f.title, gib(f.reclaim_bytes)));
     }
     out.push_str(&v.summary);
+    for (owner, h) in &v.today {
+        out.push_str(&format!("{owner}:{h:.1};"));
+    }
     out
 }
 
@@ -301,6 +361,7 @@ fn view(
             diagnosis
         },
         paused,
+        today: Vec::new(),
     }
 }
 
@@ -320,6 +381,14 @@ fn build_menu(v: &View) -> (Menu, HashMap<MenuId, Click>) {
     let _ = menu.append(&text("CPU by owner"));
     for g in &v.cpu {
         let _ = menu.append(&text(&format!("    {:>4.0}%   {}", g.cpu_percent, trim(&g.label, 60))));
+    }
+    if !v.today.is_empty() {
+        let line: Vec<String> = v
+            .today
+            .iter()
+            .map(|(owner, h)| format!("{} {:.1}h", trim(owner, 28), h))
+            .collect();
+        let _ = menu.append(&text(&format!("Today (CPU-hours): {}", line.join(" · "))));
     }
     let _ = menu.append(&text("Memory by owner"));
     for g in &v.memory {

@@ -69,6 +69,14 @@ enum Cmd {
     },
     /// For agents: serve `machine_status` and `should_run` as an MCP server on stdio.
     Mcp,
+    /// CPU-hours per owner and peak load per hour for a day (recorded by the menu bar app).
+    History {
+        /// Local date, YYYY-MM-DD (default: today).
+        #[arg(long)]
+        date: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn main() -> Result<()> {
@@ -109,6 +117,28 @@ fn main() -> Result<()> {
             std::process::exit(if verdict.go { 0 } else { 3 });
         }
         Cmd::Mcp => swarmwatch::mcp::serve(&cfg),
+        Cmd::History { date, json } => {
+            use swarmwatch::history;
+            let date = date.unwrap_or_else(|| history::local_date_hour(swarmwatch::util::now_secs()).0);
+            let summary = history::summarize(&date, &history::read_day(&date));
+            if json {
+                println!("{}", serde_json::to_string_pretty(&summary)?);
+                return Ok(());
+            }
+            if summary.samples == 0 {
+                println!("No history for {date}. The menu bar app records it while it runs.");
+                return Ok(());
+            }
+            println!("{date} · {} samples", summary.samples);
+            println!("peak load by hour  0h {} 23h", history::sparkline(&summary.peak_load));
+            let max = summary.peak_load.iter().cloned().fold(0.0, f64::max);
+            println!("highest peak       {max:.0}");
+            println!("\nCPU-hours by owner");
+            for (owner, hours) in summary.cpu_hours.iter().take(15) {
+                println!("  {hours:>6.1}  {owner}");
+            }
+            Ok(())
+        }
         Cmd::Snapshot { json } => {
             let s = Collector::new().snapshot(&cfg);
             if json {

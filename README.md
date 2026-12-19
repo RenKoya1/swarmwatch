@@ -17,8 +17,11 @@ A macOS menu bar app for people who run many AI coding agents at once (Claude Co
   When a configured heavy-slot command cannot be read, or the docker CLI cannot list containers, swarmwatch says so in the menu and holds back the advice that would depend on it.
 
   Stopping is SIGTERM first, SIGKILL after 5 seconds, and it is refused if the pid now belongs to another process.
+- **Tells a long run from a stuck one.** Across checks, a working run moves CPU time, disk I/O or its set of processes. A run where one process has spun at a full core alone, with no disk I/O and no new processes, for `stuck_secs` (15 min), or that has used no CPU and no disk at all for that long, is reported as "may be stuck", even before it counts as long.
+- **Flags overlapping test runs:** runs in the same package whose targets contain one another, saying whether they share a checkout (one result is enough) or not (different code, same cores).
+- **Records history:** CPU-hours per agent session (or app) and peak load per hour, one 0600 file per day kept for `history.retention_days`. The menu shows today's top three; `swarmwatch history` shows a day.
 - **Proposes, and acts only on your click:**
-  - test runs and heavy-run slots held longer than 20 minutes, noting when a run names no test files and so runs the whole suite;
+  - test runs and heavy-run slots held longer than 20 minutes or judged stuck, noting when a run names no test files and so runs the whole suite;
   - a Docker VM that holds a lot of memory for quiet containers (stopping them also sets their restart policy to `no`);
   - an empty Docker VM (quit Docker Desktop).
 - **Explains.** When load or memory stays above the thresholds for `trigger_after_checks` checks, it runs your AI CLI (`claude -p` by default) on a compact, redacted summary. The AI answers with the bottleneck, which proposals to approve, and how to work differently. The AI never runs actions itself.
@@ -55,6 +58,7 @@ swarmwatch reap              # what the automatic tier would stop (dry run)
 swarmwatch reap --apply      # stop it
 swarmwatch apply <id>        # run one finding's action
 swarmwatch diagnose          # ask the AI now
+swarmwatch history           # today's CPU-hours by owner and peak load per hour
 swarmwatch config            # write the settings file and print its path
 ```
 

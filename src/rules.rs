@@ -4,8 +4,9 @@ use crate::groups::{top_by_cpu, top_by_memory};
 use crate::model::{Snapshot, human_bytes, human_duration};
 use crate::privacy::{plain_label, summarize_command};
 use crate::testruns::{self, test_targets};
+use crate::tracker::{Activity, Key};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Tier {
@@ -46,12 +47,50 @@ pub struct Finding {
     pub reclaim_bytes: u64,
 }
 
+/// What only a series of checks can tell (the menu bar app tracks it; one-shot commands do not).
+#[derive(Default)]
+pub struct Observed {
+    pub activity: HashMap<Key, Activity>,
+    /// How long Docker's VM has been quiet with no container.
+    pub docker_quiet_secs: Option<u64>,
+    /// How long Spotlight's indexers have been busy.
+    pub spotlight_busy_secs: Option<u64>,
+}
+
 pub fn evaluate(s: &Snapshot, cfg: &Config) -> Vec<Finding> {
+    evaluate_observed(s, cfg, &Observed::default())
+}
+
+/// Runs whose activity the tracker should judge: slot holders and test runs.
+pub fn watched_roots(s: &Snapshot, cfg: &Config) -> Vec<Key> {
+    let mut keys: Vec<Key> = s
+        .slot_holds
+        .iter()
+        .filter_map(|h| s.process(h.pid).map(|p| (p.pid, p.started_at)))
+        .collect();
+    keys.extend(test_run_roots(s, cfg).iter().map(|p| (p.pid, p.started_at)));
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+fn test_run_roots<'a>(s: &'a Snapshot, cfg: &Config) -> Vec<&'a crate::model::Proc> {
+    s.processes
+        .iter()
+        .filter(|p| classify(p, &cfg.classify) == Kind::TestRunner && p.ppid != 1)
+        .filter(|p| {
+            !s.process(p.ppid)
+                .is_some_and(|pp| classify(pp, &cfg.classify) == Kind::TestRunner)
+        })
+        .collect()
+}
+
+pub fn evaluate_observed(s: &Snapshot, cfg: &Config, obs: &Observed) -> Vec<Finding> {
     let mut out = Vec::new();
     let held = slot_held_pids(s);
     orphan_dev_processes(s, cfg, &held, &mut out);
-    long_slot_holds(s, cfg, &mut out);
-    long_test_runs(s, cfg, &held, &mut out);
+    long_slot_holds(s, cfg, obs, &mut out);
+    long_test_runs(s, cfg, obs, &held, &mut out);
     duplicate_test_runs(s, cfg, &mut out);
     docker_vm(s, cfg, &mut out);
     pressure(s, cfg, &mut out);
@@ -143,39 +182,63 @@ fn orphan_dev_processes(s: &Snapshot, cfg: &Config, held: &HashSet<u32>, out: &m
     }
 }
 
-fn long_slot_holds(s: &Snapshot, cfg: &Config, out: &mut Vec<Finding>) {
+/// How the run looks across checks, as a phrase, and whether it looks stuck.
+fn activity_phrase(obs: &Observed, key: Key, s: &Snapshot) -> (String, bool) {
+    match obs.activity.get(&key).copied().unwrap_or(Activity::Unknown) {
+        Activity::Spinning { secs } => (
+            format!(
+                "may be stuck: one process has spun at a full core for {} with no disk I/O and no new processes",
+                human_duration(secs)
+            ),
+            true,
+        ),
+        Activity::Stalled { secs } => (
+            format!(
+                "may be stuck: no CPU and no disk I/O for {} (waiting on a lock, the network or input?)",
+                human_duration(secs)
+            ),
+            true,
+        ),
+        Activity::Working { cores } => (format!("still working, {cores:.1} cores over the last check"), false),
+        Activity::Unknown => (
+            format!(
+                "busiest process {:.0}% of one core on average",
+                busy_ratio(s, key.0) * 100.0
+            ),
+            false,
+        ),
+    }
+}
+
+fn long_slot_holds(s: &Snapshot, cfg: &Config, obs: &Observed, out: &mut Vec<Finding>) {
     for h in &s.slot_holds {
         let held_for = (s.taken_at as f64 - h.granted_at).max(0.0) as u64;
-        if held_for < cfg.long_slot_secs {
-            continue;
-        }
         let Some(p) = s.process(h.pid) else { continue };
-        if cfg.is_protected(&p.command_line()) {
+        let (activity, stuck) = activity_phrase(obs, (p.pid, p.started_at), s);
+        if (held_for < cfg.long_slot_secs && !stuck) || cfg.is_protected(&p.command_line()) {
             continue;
         }
-        let busy = busy_ratio(s, h.pid);
         let scope = if runs_whole_suite(&h.command) {
             " It names no test files, so it runs the whole suite."
         } else {
             ""
         };
+        let title = if stuck {
+            format!("{} slot run may be stuck ({})", h.lane, human_duration(held_for))
+        } else {
+            format!("{} slot held for {}", h.lane, human_duration(held_for))
+        };
         out.push(Finding {
             id: format!("slot:{}:{}", h.pid, p.started_at),
             tier: Tier::Propose,
-            title: format!("{} slot held for {}", h.lane, human_duration(held_for)),
-            detail: format!(
-                "{} in {} (busiest process {:.0}% of one core on average).{}",
-                short(&h.command, 140),
-                h.cwd,
-                busy * 100.0,
-                scope
-            ),
+            title,
+            detail: format!("{} in {}; {}.{}", short(&h.command, 140), h.cwd, activity, scope),
             summary: format!(
-                "{} slot held for {} by `{}` (busiest process {:.0}% of one core on average).{}",
+                "{} slot held for {} by `{}`; {}.{}",
                 h.lane,
                 human_duration(held_for),
                 summarize_command(&h.command),
-                busy * 100.0,
+                activity,
                 scope
             ),
             action: Some(Action::KillTree {
@@ -249,19 +312,14 @@ fn duplicate_test_runs(s: &Snapshot, cfg: &Config, out: &mut Vec<Finding>) {
     }
 }
 
-fn long_test_runs(s: &Snapshot, cfg: &Config, held: &HashSet<u32>, out: &mut Vec<Finding>) {
-    for p in &s.processes {
-        if classify(p, &cfg.classify) != Kind::TestRunner || held.contains(&p.pid) {
-            continue;
-        }
-        let parent_is_runner = s
-            .process(p.ppid)
-            .is_some_and(|pp| classify(pp, &cfg.classify) == Kind::TestRunner);
-        if parent_is_runner || p.ppid == 1 {
+fn long_test_runs(s: &Snapshot, cfg: &Config, obs: &Observed, held: &HashSet<u32>, out: &mut Vec<Finding>) {
+    for p in test_run_roots(s, cfg) {
+        if held.contains(&p.pid) {
             continue;
         }
         let age = p.age_secs(s.taken_at);
-        if age < cfg.long_test_secs || cfg.is_protected(&p.command_line()) {
+        let (activity, stuck) = activity_phrase(obs, (p.pid, p.started_at), s);
+        if (age < cfg.long_test_secs && !stuck) || cfg.is_protected(&p.command_line()) {
             continue;
         }
         let line = p.command_line();
@@ -270,21 +328,21 @@ fn long_test_runs(s: &Snapshot, cfg: &Config, held: &HashSet<u32>, out: &mut Vec
         } else {
             ""
         };
+        let title = if stuck {
+            format!("Test run may be stuck ({})", human_duration(age))
+        } else {
+            format!("Test run going for {}", human_duration(age))
+        };
         out.push(Finding {
             id: format!("test:{}:{}", p.pid, p.started_at),
             tier: Tier::Propose,
-            title: format!("Test run going for {}", human_duration(age)),
-            detail: format!(
-                "{} (busiest process {:.0}% of one core on average).{}",
-                short(&line, 140),
-                busy_ratio(s, p.pid) * 100.0,
-                scope
-            ),
+            title,
+            detail: format!("{}; {}.{}", short(&line, 140), activity, scope),
             summary: format!(
-                "Test run going for {}: `{}` (busiest process {:.0}% of one core on average).{}",
+                "Test run going for {}: `{}`; {}.{}",
                 human_duration(age),
                 summarize_command(&line),
-                busy_ratio(s, p.pid) * 100.0,
+                activity,
                 scope
             ),
             action: Some(Action::KillTree {
