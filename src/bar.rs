@@ -1,0 +1,401 @@
+use anyhow::{Context, Result};
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::{Duration, Instant};
+use swarmwatch::actions::{apply, journal_path};
+use swarmwatch::collect::Collector;
+use swarmwatch::config::{Config, config_path};
+use swarmwatch::diagnose::{diagnose, diagnosis_path};
+use swarmwatch::groups::{Group, top_by_cpu, top_by_memory};
+use swarmwatch::model::{Snapshot, human_bytes};
+use swarmwatch::rules::{Finding, Tier, evaluate, is_anomalous};
+use swarmwatch::util::run as run_command;
+use tao::event::{Event, StartCause};
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+
+/// What the worker thread reports to the menu.
+struct View {
+    title: String,
+    summary: String,
+    cpu: Vec<Group>,
+    memory: Vec<Group>,
+    findings: Vec<Finding>,
+    cleaned: Vec<String>,
+    diagnosis: Option<String>,
+    paused: bool,
+}
+
+enum UiEvent {
+    View(Box<View>),
+    Menu(MenuEvent),
+}
+
+enum Request {
+    Refresh,
+    Apply(String),
+    Diagnose,
+    TogglePause,
+}
+
+#[derive(Clone)]
+enum Click {
+    Apply(String),
+    Diagnose,
+    OpenDiagnosis,
+    OpenJournal,
+    OpenConfig,
+    Refresh,
+    TogglePause,
+    Quit,
+}
+
+pub fn run(cfg: Config) -> Result<()> {
+    let mut event_loop = EventLoopBuilder::<UiEvent>::with_user_event().build();
+    #[cfg(target_os = "macos")]
+    {
+        use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
+        event_loop.set_activation_policy(ActivationPolicy::Accessory);
+    }
+    let proxy = event_loop.create_proxy();
+    let menu_proxy = proxy.clone();
+    MenuEvent::set_event_handler(Some(move |e| {
+        let _ = menu_proxy.send_event(UiEvent::Menu(e));
+    }));
+    let (tx, rx) = channel::<Request>();
+    std::thread::spawn(move || {
+        worker(cfg, rx, move |v| {
+            let _ = proxy.send_event(UiEvent::View(Box::new(v)));
+        })
+    });
+
+    let mut tray: Option<TrayIcon> = None;
+    let mut clicks: HashMap<MenuId, Click> = HashMap::new();
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        match event {
+            Event::NewEvents(StartCause::Init) => {
+                let menu = Menu::new();
+                let _ = menu.append(&MenuItem::new("Collecting…", false, None));
+                tray = TrayIconBuilder::new()
+                    .with_menu(Box::new(menu))
+                    .with_icon(icon())
+                    .with_icon_as_template(true)
+                    .with_title("…")
+                    .with_tooltip("swarmwatch")
+                    .build()
+                    .ok();
+            }
+            Event::UserEvent(UiEvent::View(view)) => {
+                if let Some(t) = &tray {
+                    let (menu, map) = build_menu(&view);
+                    clicks = map;
+                    t.set_menu(Some(Box::new(menu)));
+                    t.set_title(Some(view.title.as_str()));
+                }
+            }
+            Event::UserEvent(UiEvent::Menu(e)) => match clicks.get(&e.id).cloned() {
+                Some(Click::Apply(id)) => send(&tx, Request::Apply(id)),
+                Some(Click::Diagnose) => send(&tx, Request::Diagnose),
+                Some(Click::Refresh) => send(&tx, Request::Refresh),
+                Some(Click::TogglePause) => send(&tx, Request::TogglePause),
+                Some(Click::OpenDiagnosis) => open(&diagnosis_path()),
+                Some(Click::OpenJournal) => open(&journal_path()),
+                Some(Click::OpenConfig) => {
+                    if Config::write_default_if_missing().is_ok() {
+                        open(&config_path());
+                    }
+                }
+                Some(Click::Quit) => *control_flow = ControlFlow::Exit,
+                None => {}
+            },
+            _ => {}
+        }
+    });
+}
+
+fn send(tx: &Sender<Request>, r: Request) {
+    let _ = tx.send(r);
+}
+
+fn open(path: &std::path::Path) {
+    let _ = std::process::Command::new("open").arg(path).spawn();
+}
+
+fn notify(text: &str) {
+    let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
+    let script = format!("display notification \"{escaped}\" with title \"swarmwatch\"");
+    let _ = run_command(
+        &["osascript".into(), "-e".into(), script],
+        None,
+        Duration::from_secs(10),
+    );
+}
+
+fn worker(cfg: Config, rx: Receiver<Request>, publish: impl Fn(View)) {
+    let notify = |text: &str| {
+        if cfg.menu.notifications {
+            notify(text);
+        }
+    };
+    let mut collector = Collector::new();
+    let mut attempted: HashSet<String> = HashSet::new();
+    let mut cleaned: Vec<String> = Vec::new();
+    let mut anomalous_checks = 0u32;
+    let mut last_diagnosis_at: Option<Instant> = None;
+    let mut diagnosis: Option<String> = None;
+    let mut paused = false;
+    let (diag_tx, diag_rx) = channel::<Result<String>>();
+    let mut diagnosing = false;
+    loop {
+        let s = collector.snapshot(&cfg);
+        let findings = evaluate(&s, &cfg);
+
+        if cfg.auto_apply && !paused {
+            let mut freed = 0u64;
+            let mut count = 0usize;
+            let due: Vec<&Finding> = findings
+                .iter()
+                .filter(|f| f.tier == Tier::Auto && !attempted.contains(&f.id))
+                .collect();
+            for f in due {
+                attempted.insert(f.id.clone());
+                if apply(f, &s).is_ok() {
+                    freed += f.reclaim_bytes;
+                    count += 1;
+                    cleaned.insert(0, f.title.clone());
+                }
+            }
+            cleaned.truncate(8);
+            if count > 0 {
+                notify(&format!(
+                    "Stopped {count} leftover process tree(s), {} freed",
+                    human_bytes(freed)
+                ));
+            }
+        }
+
+        if let Ok(result) = diag_rx.try_recv() {
+            diagnosing = false;
+            match result {
+                Ok(text) => {
+                    let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+                    notify(&format!("AI diagnosis: {first}"));
+                    diagnosis = Some(first);
+                }
+                Err(e) => diagnosis = Some(format!("AI diagnosis failed: {e}")),
+            }
+        }
+        anomalous_checks = if is_anomalous(&s, &cfg) {
+            anomalous_checks + 1
+        } else {
+            0
+        };
+        let cooled = last_diagnosis_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(cfg.ai.cooldown_secs));
+        let want_auto = cfg.ai.enabled && anomalous_checks >= cfg.ai.trigger_after_checks && cooled;
+
+        publish(view(
+            &s,
+            &findings,
+            &cleaned,
+            diagnosis.clone(),
+            paused,
+            diagnosing,
+            &cfg,
+        ));
+
+        let mut start_diagnosis = want_auto && !diagnosing;
+        match rx.recv_timeout(Duration::from_secs(cfg.interval_secs)) {
+            Ok(Request::Refresh) | Err(RecvTimeoutError::Timeout) => {}
+            Ok(Request::TogglePause) => paused = !paused,
+            Ok(Request::Diagnose) => start_diagnosis = !diagnosing,
+            Ok(Request::Apply(id)) => {
+                let fresh = collector.snapshot(&cfg);
+                match evaluate(&fresh, &cfg).into_iter().find(|f| f.id == id) {
+                    Some(f) => match apply(&f, &fresh) {
+                        Ok(msg) => notify(&format!("{} — {msg}", f.title)),
+                        Err(e) => notify(&format!("Could not apply: {e}")),
+                    },
+                    None => notify("That finding no longer applies."),
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        if start_diagnosis {
+            diagnosing = true;
+            last_diagnosis_at = Some(Instant::now());
+            anomalous_checks = 0;
+            let (s2, f2, c2, tx2) = (s.clone(), findings.clone(), cfg.clone(), diag_tx.clone());
+            std::thread::spawn(move || {
+                let _ = tx2.send(diagnose(&s2, &f2, &c2));
+            });
+        }
+    }
+}
+
+fn view(
+    s: &Snapshot,
+    findings: &[Finding],
+    cleaned: &[String],
+    diagnosis: Option<String>,
+    paused: bool,
+    diagnosing: bool,
+    cfg: &Config,
+) -> View {
+    let proposals = findings.iter().filter(|f| f.tier == Tier::Propose).count();
+    let mark = if proposals > 0 { "●" } else { "" };
+    View {
+        title: format!("{mark}{:.0}/{} {}", s.load[0], s.cores, human_bytes(s.mem_available)),
+        summary: format!(
+            "Load {:.1} on {} cores · {} free of {} · swap {}",
+            s.load[0],
+            s.cores,
+            human_bytes(s.mem_available),
+            human_bytes(s.mem_total),
+            human_bytes(s.swap_used)
+        ),
+        cpu: top_by_cpu(s, cfg.menu.top_owners, &cfg.classify),
+        memory: top_by_memory(s, cfg.menu.top_owners, &cfg.classify),
+        findings: findings.to_vec(),
+        cleaned: cleaned.to_vec(),
+        diagnosis: if diagnosing {
+            Some("AI diagnosis running…".into())
+        } else {
+            diagnosis
+        },
+        paused,
+    }
+}
+
+fn build_menu(v: &View) -> (Menu, HashMap<MenuId, Click>) {
+    let menu = Menu::new();
+    let mut map = HashMap::new();
+    let text = |t: &str| MenuItem::new(t, false, None);
+    let mut clickable = |menu: &Menu, label: &str, click: Click| {
+        let item = MenuItem::new(label, true, None);
+        map.insert(item.id().clone(), click);
+        let _ = menu.append(&item);
+    };
+    let sep = || PredefinedMenuItem::separator();
+
+    let _ = menu.append(&text(&v.summary));
+    let _ = menu.append(&sep());
+    let _ = menu.append(&text("CPU by owner"));
+    for g in &v.cpu {
+        let _ = menu.append(&text(&format!("    {:>4.0}%   {}", g.cpu_percent, trim(&g.label, 60))));
+    }
+    let _ = menu.append(&text("Memory by owner"));
+    for g in &v.memory {
+        let _ = menu.append(&text(&format!(
+            "    {:>6}   {}",
+            human_bytes(g.memory_bytes),
+            trim(&g.label, 60)
+        )));
+    }
+
+    let proposals: Vec<&Finding> = v.findings.iter().filter(|f| f.tier == Tier::Propose).collect();
+    let infos: Vec<&Finding> = v.findings.iter().filter(|f| f.tier == Tier::Info).collect();
+    let _ = menu.append(&sep());
+    if proposals.is_empty() && infos.is_empty() {
+        let _ = menu.append(&text("Nothing needs attention"));
+    }
+    for f in proposals {
+        clickable(
+            &menu,
+            &format!("Fix: {}", trim(&f.title, 70)),
+            Click::Apply(f.id.clone()),
+        );
+        let _ = menu.append(&text(&format!("    {}", trim(&f.detail, 90))));
+    }
+    for f in infos {
+        let _ = menu.append(&text(&trim(&f.title, 80)));
+        let _ = menu.append(&text(&format!("    {}", trim(&f.detail, 90))));
+    }
+    if !v.cleaned.is_empty() {
+        let _ = menu.append(&sep());
+        let _ = menu.append(&text("Cleaned up automatically"));
+        for c in &v.cleaned {
+            let _ = menu.append(&text(&format!("    {}", trim(c, 80))));
+        }
+    }
+
+    let _ = menu.append(&sep());
+    if let Some(d) = &v.diagnosis {
+        clickable(&menu, &format!("AI: {}", trim(d, 80)), Click::OpenDiagnosis);
+    }
+    clickable(&menu, "Run AI diagnosis now", Click::Diagnose);
+    clickable(&menu, "Refresh now", Click::Refresh);
+    clickable(
+        &menu,
+        if v.paused {
+            "Resume automatic cleanup"
+        } else {
+            "Pause automatic cleanup"
+        },
+        Click::TogglePause,
+    );
+    clickable(&menu, "Open journal", Click::OpenJournal);
+    clickable(&menu, "Open settings", Click::OpenConfig);
+    let _ = menu.append(&sep());
+    clickable(&menu, "Quit swarmwatch", Click::Quit);
+    (menu, map)
+}
+
+fn trim(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(max).collect::<String>())
+    }
+}
+
+/// An 18 px ring, drawn as a template image so macOS tints it for the menu bar.
+fn icon() -> Icon {
+    const N: u32 = 18;
+    let mut rgba = Vec::with_capacity((N * N * 4) as usize);
+    let c = (N as f32 - 1.0) / 2.0;
+    for y in 0..N {
+        for x in 0..N {
+            let d = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt();
+            let a = if (5.0..=8.0).contains(&d) || d <= 2.0 { 255 } else { 0 };
+            rgba.extend_from_slice(&[0, 0, 0, a]);
+        }
+    }
+    Icon::from_rgba(rgba, N, N).expect("valid icon")
+}
+
+pub fn install_launch_agent() -> Result<()> {
+    let exe = std::env::current_exe()?;
+    let home = dirs::home_dir().context("no home directory")?;
+    let label = "io.github.renkoya1.swarmwatch";
+    let plist = home.join("Library/LaunchAgents").join(format!("{label}.plist"));
+    let log = swarmwatch::config::data_dir().join("swarmwatch.log");
+    std::fs::create_dir_all(swarmwatch::config::data_dir())?;
+    std::fs::create_dir_all(plist.parent().context("plist dir")?)?;
+    let body = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{label}</string>
+  <key>ProgramArguments</key><array><string>{exe}</string><string>bar</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>StandardOutPath</key><string>{log}</string>
+  <key>StandardErrorPath</key><string>{log}</string>
+</dict>
+</plist>
+"#,
+        exe = exe.display(),
+        log = log.display()
+    );
+    std::fs::write(&plist, body)?;
+    println!("Wrote {}", plist.display());
+    println!(
+        "Start it now with:\n  launchctl bootstrap gui/$(id -u) {}",
+        plist.display()
+    );
+    Ok(())
+}

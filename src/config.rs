@@ -1,0 +1,236 @@
+use crate::classify::Kind;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Seconds between checks in the menu bar app.
+    pub interval_secs: u64,
+    /// Run the automatic tier without asking.
+    pub auto_apply: bool,
+    /// An orphan (parent exited) must be at least this old before it is stopped automatically.
+    pub orphan_min_age_secs: u64,
+    /// A test run older than this is proposed for review.
+    pub long_test_secs: u64,
+    /// A heavy-slot hold older than this is proposed for review.
+    pub long_slot_secs: u64,
+    /// The Docker VM is reported when it holds at least this many bytes.
+    pub docker_vm_min_bytes: u64,
+    /// Substrings of a command line that are never stopped automatically or proposed.
+    pub never_touch: Vec<String>,
+    pub classify: ClassifyConfig,
+    pub thresholds: Thresholds,
+    pub menu: MenuConfig,
+    pub heavy_slot: HeavySlotConfig,
+    pub ai: AiConfig,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClassifyConfig {
+    /// Executable names counted as AI agents; their descendants are grouped under them.
+    pub agent_names: Vec<String>,
+    /// Extra command-line substrings to treat as development tooling ("custom" kind).
+    pub dev_tool_patterns: Vec<String>,
+    /// Path prefixes that count as temporary directories.
+    pub temp_dirs: Vec<String>,
+    /// Kinds an orphan may be stopped automatically as. Remove one to only report it.
+    pub auto_kinds: Vec<Kind>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Thresholds {
+    /// 1-minute load per core above which the load is explained.
+    pub load_per_core_info: f64,
+    /// 1-minute load per core that counts toward an automatic AI diagnosis.
+    pub load_per_core_anomaly: f64,
+    /// Available/total memory below which memory use is explained.
+    pub memory_available_info: f64,
+    /// Available/total memory that counts toward an automatic AI diagnosis.
+    pub memory_available_anomaly: f64,
+    /// Total container CPU percent above which quiet-container advice is skipped.
+    pub docker_busy_cpu_percent: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MenuConfig {
+    /// Owners listed under CPU and under memory.
+    pub top_owners: usize,
+    pub notifications: bool,
+}
+
+impl Default for ClassifyConfig {
+    fn default() -> Self {
+        ClassifyConfig {
+            agent_names: [
+                "claude",
+                "codex",
+                "gemini",
+                "cursor-agent",
+                "agy",
+                "opencode",
+                "aider",
+                "amp",
+            ]
+            .map(String::from)
+            .to_vec(),
+            dev_tool_patterns: Vec::new(),
+            temp_dirs: ["/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/"]
+                .map(String::from)
+                .to_vec(),
+            auto_kinds: vec![
+                Kind::TestRunner,
+                Kind::ScriptRunner,
+                Kind::DevServer,
+                Kind::Emulator,
+                Kind::TestBrowser,
+                Kind::Typecheck,
+                Kind::InlineScript,
+                Kind::Custom,
+            ],
+        }
+    }
+}
+
+impl Default for Thresholds {
+    fn default() -> Self {
+        Thresholds {
+            load_per_core_info: 1.1,
+            load_per_core_anomaly: 1.2,
+            memory_available_info: 0.10,
+            memory_available_anomaly: 0.08,
+            docker_busy_cpu_percent: 20.0,
+        }
+    }
+}
+
+impl Default for MenuConfig {
+    fn default() -> Self {
+        MenuConfig {
+            top_owners: 6,
+            notifications: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HeavySlotConfig {
+    /// Command that prints `heavy_slot.py status --json`. Empty disables the integration.
+    pub status_command: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiConfig {
+    pub enabled: bool,
+    /// Command that reads a prompt on stdin and prints the answer.
+    pub command: Vec<String>,
+    pub timeout_secs: u64,
+    /// Minimum seconds between automatic diagnoses.
+    pub cooldown_secs: u64,
+    /// Consecutive anomalous checks before an automatic diagnosis.
+    pub trigger_after_checks: u32,
+    /// Language of the diagnosis, e.g. "Japanese" or "English".
+    pub language: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            interval_secs: 30,
+            auto_apply: true,
+            orphan_min_age_secs: 3600,
+            long_test_secs: 20 * 60,
+            long_slot_secs: 20 * 60,
+            docker_vm_min_bytes: 8 * 1024 * 1024 * 1024,
+            never_touch: [
+                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                "/Applications/Safari.app",
+                "/Applications/Orca.app",
+                "herdr",
+                "mcp",
+                "Visual Studio Code.app",
+                "Cursor.app",
+                "Ghostty.app",
+                "iTerm.app",
+                "Terminal.app",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+            classify: ClassifyConfig::default(),
+            thresholds: Thresholds::default(),
+            menu: MenuConfig::default(),
+            heavy_slot: HeavySlotConfig::default(),
+            ai: AiConfig::default(),
+        }
+    }
+}
+
+impl Default for HeavySlotConfig {
+    fn default() -> Self {
+        let script = dirs::home_dir().map(|h| h.join(".agent-heavy-slot/heavy_slot.py"));
+        let status_command = match script {
+            Some(path) if path.exists() => vec![
+                "python3".into(),
+                path.to_string_lossy().into_owned(),
+                "status".into(),
+                "--json".into(),
+            ],
+            _ => Vec::new(),
+        };
+        HeavySlotConfig { status_command }
+    }
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        AiConfig {
+            enabled: true,
+            command: vec!["claude".into(), "-p".into()],
+            timeout_secs: 180,
+            cooldown_secs: 30 * 60,
+            trigger_after_checks: 10,
+            language: "English".into(),
+        }
+    }
+}
+
+pub fn data_dir() -> PathBuf {
+    dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("swarmwatch")
+}
+
+pub fn config_path() -> PathBuf {
+    data_dir().join("config.toml")
+}
+
+impl Config {
+    pub fn load() -> Result<Config> {
+        let path = config_path();
+        if !path.exists() {
+            return Ok(Config::default());
+        }
+        let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+    }
+
+    pub fn write_default_if_missing() -> Result<PathBuf> {
+        let path = config_path();
+        if !path.exists() {
+            std::fs::create_dir_all(data_dir())?;
+            std::fs::write(&path, toml::to_string_pretty(&Config::default())?)?;
+        }
+        Ok(path)
+    }
+
+    pub fn is_protected(&self, command_line: &str) -> bool {
+        self.never_touch
+            .iter()
+            .any(|needle| !needle.is_empty() && command_line.contains(needle.as_str()))
+    }
+}

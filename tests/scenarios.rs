@@ -1,0 +1,323 @@
+//! Situations seen on a machine running many agents at once, replayed against the rules.
+
+use swarmwatch::config::Config;
+use swarmwatch::model::{Container, DockerState, Proc, SlotHold, Snapshot};
+use swarmwatch::rules::{Action, Tier, evaluate, runs_whole_suite};
+
+const NOW: u64 = 10_000_000;
+const MIN: u64 = 60;
+const HOUR: u64 = 3600;
+const DAY: u64 = 86_400;
+const GIB: u64 = 1024 * 1024 * 1024;
+
+fn p(pid: u32, ppid: u32, name: &str, cmd: &[&str], age: u64) -> Proc {
+    Proc {
+        pid,
+        ppid,
+        name: name.into(),
+        cmd: cmd.iter().map(|s| s.to_string()).collect(),
+        started_at: NOW - age,
+        rss_bytes: 50 * 1024 * 1024,
+        ..Default::default()
+    }
+}
+
+fn with_cwd(mut proc: Proc, cwd: &str) -> Proc {
+    proc.cwd = Some(cwd.into());
+    proc
+}
+
+fn machine() -> Snapshot {
+    let processes = vec![
+        p(1, 0, "launchd", &["/sbin/launchd"], 30 * DAY),
+        p(
+            100,
+            1,
+            "Google Chrome",
+            &["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"],
+            2 * DAY,
+        ),
+        p(
+            110,
+            1,
+            "node",
+            &[
+                "node",
+                "/opt/node/lib/node_modules/@playwright/mcp/cli.js",
+                "--port",
+                "8931",
+            ],
+            25 * DAY,
+        ),
+        // A host bridge was SIGKILLed by a failing test; its sandbox bridge and child stayed.
+        p(
+            200,
+            1,
+            "node",
+            &[
+                "node",
+                "--import",
+                "/w/node_modules/tsx/dist/loader.mjs",
+                "/w/server/bridge.ts",
+                "0",
+                "node",
+                "-e",
+                "x",
+            ],
+            4 * DAY,
+        ),
+        p(201, 200, "node", &["node", "-e", "process.stdin.resume()"], 4 * DAY),
+        // A benchmark left its site server running in a scratch directory.
+        with_cwd(
+            p(300, 1, "next-server (v16.5.0)", &[], 10 * DAY),
+            "/private/tmp/scratch/bench/site",
+        ),
+        p(
+            400,
+            1,
+            "java",
+            &[
+                "/usr/bin/java",
+                "-jar",
+                "/h/.cache/firebase/emulators/cloud-firestore-emulator-v1.22.0.jar",
+            ],
+            6 * DAY,
+        ),
+        with_cwd(
+            p(500, 1, "node", &["node", "-e", "setInterval(() => {}, 1000)"], 13 * DAY),
+            "/private/tmp/t/run",
+        ),
+        with_cwd(
+            p(510, 1, "node", &["node", "-e", "require('./server')"], 13 * DAY),
+            "/Users/dev/project",
+        ),
+        p(
+            600,
+            1,
+            "node",
+            &["node", "/w/node_modules/vitest/vitest.mjs", "run"],
+            10 * MIN,
+        ),
+        p(650, 1, "claude", &["claude"], 3 * HOUR),
+        p(
+            700,
+            650,
+            "node",
+            &["node", "/w/node_modules/vitest/vitest.mjs", "run"],
+            30 * MIN,
+        ),
+        p(
+            710,
+            1,
+            "node",
+            &["node", "/w/node_modules/vitest/vitest.mjs", "run", "a.test.ts"],
+            2 * HOUR,
+        ),
+        p(
+            800,
+            1,
+            "chrome-headless-shell",
+            &["/Users/dev/my/videos/node_modules/.remotion/chrome-headless-shell/mac-arm64/chrome-headless-shell"],
+            4 * HOUR,
+        ),
+        p(
+            900,
+            1,
+            "com.apple.Virtualization.VirtualMachine",
+            &[
+                "/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine",
+            ],
+            3 * HOUR,
+        ),
+    ];
+    let containers = ["db", "cache", "web"]
+        .iter()
+        .map(|n| Container {
+            name: n.to_string(),
+            project: Some("stack".into()),
+            mem_bytes: 2 * GIB,
+            cpu_percent: 1.0,
+            restart_policy: "always".into(),
+        })
+        .collect();
+    Snapshot {
+        taken_at: NOW,
+        cores: 28,
+        load: [35.0, 30.0, 29.0],
+        mem_total: 256 * GIB,
+        mem_used: 200 * GIB,
+        mem_available: 56 * GIB,
+        swap_used: 0,
+        processes,
+        slot_holds: vec![
+            SlotHold {
+                lane: "heavy".into(),
+                pid: 700,
+                command: "pnpm exec vitest run".into(),
+                cwd: "/w/pkg".into(),
+                granted_at: (NOW - 30 * MIN) as f64,
+            },
+            SlotHold {
+                lane: "quick".into(),
+                pid: 710,
+                command: "pnpm exec vitest run a.test.ts".into(),
+                cwd: "/w/pkg".into(),
+                granted_at: (NOW - 5 * MIN) as f64,
+            },
+        ],
+        docker: Some(DockerState {
+            vm_pid: Some(900),
+            vm_bytes: 42 * GIB,
+            containers,
+        }),
+    }
+}
+
+fn auto_pids(s: &Snapshot, cfg: &Config) -> Vec<u32> {
+    let mut pids: Vec<u32> = evaluate(s, cfg)
+        .into_iter()
+        .filter(|f| f.tier == Tier::Auto)
+        .filter_map(|f| match f.action {
+            Some(Action::KillTree { pid, .. }) => Some(pid),
+            _ => None,
+        })
+        .collect();
+    pids.sort();
+    pids
+}
+
+#[test]
+fn stops_only_leftover_dev_tooling_automatically() {
+    assert_eq!(auto_pids(&machine(), &Config::default()), vec![200, 300, 400, 500, 800]);
+}
+
+#[test]
+fn a_leftover_tree_includes_its_children() {
+    let s = machine();
+    let f = evaluate(&s, &Config::default())
+        .into_iter()
+        .find(|f| f.id.starts_with("orphan:200:"))
+        .unwrap();
+    assert!(f.detail.contains("2 process(es)"), "{}", f.detail);
+}
+
+#[test]
+fn never_touch_patterns_protect_a_project() {
+    let mut cfg = Config::default();
+    cfg.never_touch.push("my/videos".into());
+    assert_eq!(auto_pids(&machine(), &cfg), vec![200, 300, 400, 500]);
+}
+
+#[test]
+fn young_orphans_and_slot_holders_are_left_alone() {
+    let pids = auto_pids(&machine(), &Config::default());
+    assert!(!pids.contains(&600), "a 10 minute old orphan may still be finishing");
+    assert!(!pids.contains(&710), "a process holding a heavy-run slot is live work");
+    assert!(!pids.contains(&110), "MCP servers are protected");
+    assert!(
+        !pids.contains(&510),
+        "an inline script outside a temp dir is not known to be a leftover"
+    );
+}
+
+#[test]
+fn a_long_slot_hold_is_proposed_with_its_scope() {
+    let findings = evaluate(&machine(), &Config::default());
+    let hold = findings
+        .iter()
+        .find(|f| f.id.starts_with("slot:700:"))
+        .expect("slot finding");
+    assert_eq!(hold.tier, Tier::Propose);
+    assert!(hold.detail.contains("whole suite"), "{}", hold.detail);
+    assert!(
+        !findings.iter().any(|f| f.id.starts_with("test:700:")),
+        "the same run is reported once"
+    );
+}
+
+#[test]
+fn quiet_containers_in_a_large_vm_are_proposed() {
+    let findings = evaluate(&machine(), &Config::default());
+    let docker = findings
+        .iter()
+        .find(|f| f.id == "docker:quiet-containers")
+        .expect("docker finding");
+    assert_eq!(docker.tier, Tier::Propose);
+    assert_eq!(docker.reclaim_bytes, 36 * GIB);
+    assert!(docker.detail.contains("3 of them restart"), "{}", docker.detail);
+}
+
+#[test]
+fn an_empty_vm_is_proposed_for_quitting() {
+    let mut s = machine();
+    s.docker.as_mut().unwrap().containers.clear();
+    let findings = evaluate(&s, &Config::default());
+    let f = findings
+        .iter()
+        .find(|f| f.id == "docker:idle-vm")
+        .expect("idle vm finding");
+    assert_eq!(f.action, Some(Action::QuitDockerDesktop));
+}
+
+#[test]
+fn high_load_is_explained() {
+    let findings = evaluate(&machine(), &Config::default());
+    assert!(findings.iter().any(|f| f.id == "pressure:cpu" && f.tier == Tier::Info));
+}
+
+#[test]
+fn detects_whole_suite_runs() {
+    assert!(runs_whole_suite("pnpm exec vitest run"));
+    assert!(runs_whole_suite("vitest run --config vitest.config.ts 2>&1 | tail -5"));
+    assert!(runs_whole_suite("npx vitest run -t 'earlier revision'"));
+    assert!(!runs_whole_suite("pnpm exec vitest run src/a.test.ts"));
+    assert!(!runs_whole_suite("vitest run --config ../vitest.config.mts --dir ."));
+    assert!(!runs_whole_suite("pnpm exec tsc --noEmit"));
+}
+
+#[test]
+fn a_kind_removed_from_auto_kinds_is_only_proposed() {
+    let mut cfg = Config::default();
+    cfg.classify
+        .auto_kinds
+        .retain(|k| *k != swarmwatch::classify::Kind::Emulator);
+    assert_eq!(auto_pids(&machine(), &cfg), vec![200, 300, 500, 800]);
+    let emulator = evaluate(&machine(), &cfg)
+        .into_iter()
+        .find(|f| f.id.starts_with("orphan:400:"))
+        .unwrap();
+    assert_eq!(emulator.tier, Tier::Propose);
+}
+
+#[test]
+fn thresholds_come_from_the_config() {
+    let mut cfg = Config::default();
+    cfg.thresholds.load_per_core_info = 2.0;
+    assert!(!evaluate(&machine(), &cfg).iter().any(|f| f.id == "pressure:cpu"));
+}
+
+#[test]
+fn a_partial_config_file_keeps_every_other_default() {
+    let cfg: Config = toml::from_str("never_touch = [\"keep-me\"]\n[thresholds]\nload_per_core_info = 3.0\n").unwrap();
+    assert_eq!(cfg.never_touch, vec!["keep-me".to_string()]);
+    assert_eq!(cfg.thresholds.load_per_core_info, 3.0);
+    assert_eq!(cfg.thresholds.load_per_core_anomaly, 1.2);
+    assert_eq!(cfg.orphan_min_age_secs, 3600);
+    assert!(cfg.classify.agent_names.iter().any(|n| n == "claude"));
+}
+
+#[test]
+fn the_example_config_matches_the_defaults() {
+    let example: Config = toml::from_str(include_str!("../config.example.toml")).unwrap();
+    let defaults = Config::default();
+    use serde_json::to_value as json;
+    assert_eq!(
+        json(&example.never_touch).unwrap(),
+        json(&defaults.never_touch).unwrap()
+    );
+    assert_eq!(json(&example.classify).unwrap(), json(&defaults.classify).unwrap());
+    assert_eq!(json(&example.thresholds).unwrap(), json(&defaults.thresholds).unwrap());
+    assert_eq!(json(&example.menu).unwrap(), json(&defaults.menu).unwrap());
+    assert_eq!(example.ai.language, defaults.ai.language);
+    assert_eq!(example.orphan_min_age_secs, defaults.orphan_min_age_secs);
+}

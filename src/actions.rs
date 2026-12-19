@@ -1,0 +1,85 @@
+use crate::config::data_dir;
+use crate::docker;
+use crate::model::Snapshot;
+use crate::rules::{Action, Finding};
+use crate::util::now_secs;
+use anyhow::{Result, bail};
+use serde_json::json;
+use std::io::Write;
+use std::time::{Duration, Instant};
+
+fn alive(pid: u32) -> bool {
+    unsafe { libc::kill(pid as i32, 0) == 0 }
+}
+
+fn signal(pid: u32, sig: i32) {
+    unsafe {
+        libc::kill(pid as i32, sig);
+    }
+}
+
+/// Stop a process tree: SIGTERM so each process can clean up, SIGKILL after a grace period.
+/// Refuses when the pid now belongs to a different process than the one judged.
+pub fn kill_tree(snapshot: &Snapshot, pid: u32, started_at: u64, grace: Duration) -> Result<usize> {
+    let Some(root) = snapshot.process(pid) else {
+        bail!("pid {pid} is gone")
+    };
+    if root.started_at != started_at {
+        bail!("pid {pid} now belongs to another process");
+    }
+    let tree: Vec<u32> = snapshot.tree(pid).iter().map(|p| p.pid).collect();
+    for &p in tree.iter().rev() {
+        signal(p, libc::SIGTERM);
+    }
+    let deadline = Instant::now() + grace;
+    while Instant::now() < deadline && tree.iter().any(|&p| alive(p)) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    for &p in &tree {
+        if alive(p) {
+            signal(p, libc::SIGKILL);
+        }
+    }
+    Ok(tree.len())
+}
+
+/// Runs a finding's action against a fresh snapshot and records the outcome.
+pub fn apply(finding: &Finding, fresh: &Snapshot) -> Result<String> {
+    let result = match &finding.action {
+        None => bail!("{} has no action", finding.id),
+        Some(Action::KillTree { pid, started_at }) => {
+            kill_tree(fresh, *pid, *started_at, Duration::from_secs(5)).map(|n| format!("stopped {n} process(es)"))
+        }
+        Some(Action::StopContainers { names }) => {
+            docker::stop_containers(names).map(|_| format!("stopped {} container(s)", names.len()))
+        }
+        Some(Action::QuitDockerDesktop) => docker::quit_desktop().map(|_| "quit Docker Desktop".to_string()),
+    };
+    journal(finding, &result);
+    result
+}
+
+pub fn journal(finding: &Finding, result: &Result<String>) {
+    let entry = json!({
+        "at": now_secs(),
+        "id": finding.id,
+        "tier": finding.tier,
+        "title": finding.title,
+        "detail": finding.detail,
+        "reclaim_bytes": finding.reclaim_bytes,
+        "ok": result.is_ok(),
+        "result": match result { Ok(s) => s.clone(), Err(e) => e.to_string() },
+    });
+    let _ = std::fs::create_dir_all(data_dir());
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(journal_path())
+    {
+        let _ = writeln!(f, "{entry}");
+    }
+}
+
+pub fn journal_path() -> std::path::PathBuf {
+    data_dir().join("journal.jsonl")
+}

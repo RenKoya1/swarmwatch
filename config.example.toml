@@ -1,0 +1,74 @@
+# ~/Library/Application Support/swarmwatch/config.toml
+# Every key is optional: anything left out keeps the default shown here.
+
+# Seconds between checks in the menu bar app.
+interval_secs = 30
+# Stop leftovers in the automatic tier without asking.
+auto_apply = true
+# A leftover must be at least this old (seconds) before it is stopped automatically.
+orphan_min_age_secs = 3600
+# Test runs and heavy-run slots older than this (seconds) are proposed for review.
+long_test_secs = 1200
+long_slot_secs = 1200
+# Report a Docker VM holding at least this many bytes.
+docker_vm_min_bytes = 8589934592
+
+# Substrings of a command line that are never stopped or proposed.
+# Add your own long-running tools or project folders, e.g. "my/videos".
+never_touch = [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Safari.app",
+    "/Applications/Orca.app",
+    "herdr",
+    "mcp",
+    "Visual Studio Code.app",
+    "Cursor.app",
+    "Ghostty.app",
+    "iTerm.app",
+    "Terminal.app",
+]
+
+[classify]
+# Executables counted as AI agents; everything they start is grouped under them.
+agent_names = ["claude", "codex", "gemini", "cursor-agent", "agy", "opencode", "aider", "amp"]
+# Extra command-line substrings to treat as development tooling (kind "custom").
+dev_tool_patterns = []
+# Path prefixes that count as temporary directories.
+temp_dirs = ["/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/"]
+# Kinds a leftover may be stopped as without asking. Remove one to get a proposal instead.
+# All kinds: test_runner, script_runner, dev_server, emulator, test_browser, typecheck, inline_script, custom
+auto_kinds = ["test_runner", "script_runner", "dev_server", "emulator", "test_browser", "typecheck", "inline_script", "custom"]
+
+[thresholds]
+# 1-minute load per core above which the load is explained.
+load_per_core_info = 1.1
+# 1-minute load per core that counts toward an automatic AI diagnosis.
+load_per_core_anomaly = 1.2
+# Available / total memory below which memory use is explained.
+memory_available_info = 0.10
+# Available / total memory that counts toward an automatic AI diagnosis.
+memory_available_anomaly = 0.08
+# Containers using more CPU than this together are not called quiet.
+docker_busy_cpu_percent = 20.0
+
+[menu]
+# Owners listed under CPU and under memory.
+top_owners = 6
+notifications = true
+
+[heavy_slot]
+# A command printing which processes hold heavy-run slots, as JSON:
+# {"lanes": {"<lane>": {"holding": [{"pid": 1, "command": "...", "cwd": "...", "granted_at": 0.0}]}}}
+# Defaults to `python3 ~/.agent-heavy-slot/heavy_slot.py status --json` when that file exists.
+# status_command = ["python3", "/path/to/heavy_slot.py", "status", "--json"]
+
+[ai]
+enabled = true
+# Any CLI that reads a prompt on stdin and prints the answer.
+command = ["claude", "-p"]
+timeout_secs = 180
+# Minimum seconds between automatic diagnoses.
+cooldown_secs = 1800
+# Consecutive overloaded checks before an automatic diagnosis.
+trigger_after_checks = 10
+language = "English"
