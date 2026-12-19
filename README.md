@@ -50,7 +50,7 @@ swarmwatch install-agent        # starts the menu bar app at login
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.renkoya1.swarmwatch.plist
 ```
 
-Requires macOS and Rust 1.88+.
+Requires macOS and Rust 1.88+. Homebrew (from source, once the tap exists): `brew install --HEAD RenKoya1/tap/swarmwatch && brew services start swarmwatch`. `scripts/bundle-app.sh` builds a `swarmwatch.app` menu bar bundle; see [RELEASING.md](RELEASING.md) for signing and notarizing it.
 
 ## Command line
 
