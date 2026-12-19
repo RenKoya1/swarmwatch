@@ -33,6 +33,34 @@ pub struct MachineStatus {
     pub mem_pressure: u8,
     pub lanes: BTreeMap<String, LaneStatus>,
     pub findings: Vec<Brief>,
+    /// Test runs in progress, by package and targets (no paths outside the repository).
+    #[serde(default)]
+    pub test_runs: Vec<RunBrief>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct RunBrief {
+    pub rel_dir: String,
+    pub checkout: u64,
+    pub targets: Vec<String>,
+}
+
+/// The run an agent is about to start.
+pub type RunRequest = RunBrief;
+
+impl RunBrief {
+    /// The request for a run of `targets` started in `dir`; `None` outside a repository.
+    pub fn for_dir(dir: &str, targets: Vec<String>) -> Option<RunBrief> {
+        let root = crate::collect::repo_root_of(dir)?;
+        Some(RunBrief {
+            rel_dir: crate::testruns::relative_dir(&root, dir),
+            checkout: crate::testruns::checkout_id(&root),
+            targets: targets
+                .into_iter()
+                .map(|t| t.trim_start_matches("./").trim_end_matches('/').to_string())
+                .collect(),
+        })
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -43,7 +71,7 @@ pub struct Verdict {
     pub status_age_secs: u64,
 }
 
-pub fn status_from(s: &Snapshot, findings: &[Finding]) -> MachineStatus {
+pub fn status_from(s: &Snapshot, findings: &[Finding], cfg: &Config) -> MachineStatus {
     let mut lanes: BTreeMap<String, LaneStatus> = s
         .slot_capacity
         .iter()
@@ -75,12 +103,35 @@ pub fn status_from(s: &Snapshot, findings: &[Finding]) -> MachineStatus {
                 summary: f.summary.clone(),
             })
             .collect(),
+        test_runs: crate::testruns::runs(s, cfg)
+            .into_iter()
+            .map(|r| RunBrief {
+                rel_dir: r.rel_dir,
+                checkout: r.checkout,
+                targets: r.targets,
+            })
+            .collect(),
     }
 }
 
-/// Whether to start a heavy run now. `lane` names the heavy-run lane it would take.
-pub fn should_run(st: &MachineStatus, lane: Option<&str>, cfg: &Config) -> Verdict {
+/// Whether to start a heavy run now. `lane` names the heavy-run lane it would
+/// take; `run` describes a test run, to check it against runs already going.
+pub fn should_run(st: &MachineStatus, lane: Option<&str>, run: Option<&RunRequest>, cfg: &Config) -> Verdict {
     let mut reasons = Vec::new();
+    if let Some(run) = run {
+        let same = st.test_runs.iter().filter(|r| {
+            r.checkout == run.checkout
+                && r.rel_dir == run.rel_dir
+                && crate::testruns::targets_overlap(&r.targets, &run.targets)
+        });
+        let n = same.count();
+        if n > 0 {
+            reasons.push(format!(
+                "{n} overlapping test run(s) already going in {} of this checkout; wait for its result",
+                run.rel_dir
+            ));
+        }
+    }
     let per_core = st.load[0] / st.cores.max(1) as f64;
     if per_core > cfg.agent.busy_load_per_core {
         reasons.push(format!(
@@ -132,7 +183,7 @@ pub fn current(cfg: &Config) -> MachineStatus {
     }
     let s = crate::collect::Collector::new().snapshot(cfg);
     let findings = crate::rules::evaluate(&s, cfg);
-    status_from(&s, &findings)
+    status_from(&s, &findings, cfg)
 }
 
 pub fn render(st: &MachineStatus) -> String {
@@ -152,6 +203,14 @@ pub fn render(st: &MachineStatus) -> String {
             Some(slots) => out.push_str(&format!("slots {lane}: {}/{slots} held\n", l.held)),
             None => out.push_str(&format!("slots {lane}: {} held\n", l.held)),
         }
+    }
+    for r in &st.test_runs {
+        let targets = if r.targets.is_empty() {
+            "whole suite".into()
+        } else {
+            r.targets.join(" ")
+        };
+        out.push_str(&format!("test run in {}: {targets}\n", r.rel_dir));
     }
     for f in &st.findings {
         out.push_str(&format!("{:?}: {}\n", f.tier, f.summary));

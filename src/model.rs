@@ -15,6 +15,9 @@ pub struct Proc {
     pub rss_bytes: u64,
     /// macOS physical footprint (what Activity Monitor calls Memory); `None` when unreadable.
     pub footprint_bytes: Option<u64>,
+    /// Nearest ancestor of `cwd` holding `.git`: the checkout the process works in.
+    #[serde(default)]
+    pub repo_root: Option<String>,
 }
 
 impl Proc {

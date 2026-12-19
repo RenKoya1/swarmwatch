@@ -20,7 +20,11 @@ fn tools() -> Value {
             "description": "Whether to start a heavy run (test suite, typecheck, build) now. Returns go=false with reasons when the machine is overloaded or the lane's slots are full; wait and ask again.",
             "inputSchema": {
                 "type": "object",
-                "properties": {"lane": {"type": "string", "description": "Heavy-run lane the run would take, e.g. heavy or quick"}},
+                "properties": {
+                    "lane": {"type": "string", "description": "Heavy-run lane the run would take, e.g. heavy or quick"},
+                    "dir": {"type": "string", "description": "Absolute directory the test run would start in"},
+                    "targets": {"type": "array", "items": {"type": "string"}, "description": "Test files or directories the run names; empty = whole suite"}
+                },
             },
         }
     ])
@@ -46,7 +50,18 @@ pub fn handle(request: &Value, cfg: &Config) -> Option<Value> {
                 "machine_status" => serde_json::to_value(&st).unwrap_or(Value::Null),
                 "should_run" => {
                     let lane = args.get("lane").and_then(Value::as_str);
-                    serde_json::to_value(should_run(&st, lane, cfg)).unwrap_or(Value::Null)
+                    let targets: Vec<String> = args
+                        .get("targets")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|t| t.as_str().map(str::to_string))
+                        .collect();
+                    let run = args
+                        .get("dir")
+                        .and_then(Value::as_str)
+                        .and_then(|d| crate::agentapi::RunBrief::for_dir(d, targets));
+                    serde_json::to_value(should_run(&st, lane, run.as_ref(), cfg)).unwrap_or(Value::Null)
                 }
                 _ => {
                     return Some(

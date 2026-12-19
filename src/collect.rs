@@ -42,18 +42,24 @@ impl Collector {
             self.primed = true;
         }
         self.refresh();
+        let mut roots: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
         let processes: Vec<Proc> = self
             .sys
             .processes()
             .values()
             .map(|p| {
                 let pid = p.pid().as_u32();
+                let cwd = p.cwd().map(|c| c.to_string_lossy().into_owned());
+                let repo_root = cwd
+                    .as_ref()
+                    .and_then(|c| roots.entry(c.clone()).or_insert_with(|| repo_root_of(c)).clone());
                 Proc {
+                    repo_root,
                     pid,
                     ppid: p.parent().map(|pp| pp.as_u32()).unwrap_or(0),
                     name: p.name().to_string_lossy().into_owned(),
                     cmd: p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect(),
-                    cwd: p.cwd().map(|c| c.to_string_lossy().into_owned()),
+                    cwd,
                     started_at: p.start_time(),
                     cpu_percent: p.cpu_usage(),
                     cpu_time_ms: p.accumulated_cpu_time(),
@@ -96,6 +102,17 @@ impl Collector {
             docker,
             problems,
         }
+    }
+}
+
+/// Nearest ancestor directory that holds `.git` (a directory, or a file in a linked worktree).
+pub fn repo_root_of(dir: &str) -> Option<String> {
+    let mut path = std::path::Path::new(dir);
+    loop {
+        if path.join(".git").exists() {
+            return Some(path.to_string_lossy().into_owned());
+        }
+        path = path.parent()?;
     }
 }
 

@@ -60,6 +60,12 @@ enum Cmd {
         lane: Option<String>,
         #[arg(long)]
         json: bool,
+        /// Directory the test run would start in (default: the current one).
+        #[arg(long)]
+        dir: Option<String>,
+        /// Test files or directories the run would name, to check overlap with runs already going.
+        #[arg(last = true)]
+        targets: Vec<String>,
     },
     /// For agents: serve `machine_status` and `should_run` as an MCP server on stdio.
     Mcp,
@@ -83,9 +89,16 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Cmd::ShouldRun { lane, json } => {
+        Cmd::ShouldRun {
+            lane,
+            json,
+            dir,
+            targets,
+        } => {
             let st = agentapi::current(&cfg);
-            let verdict = agentapi::should_run(&st, lane.as_deref(), &cfg);
+            let dir = dir.or_else(|| std::env::current_dir().ok().map(|d| d.to_string_lossy().into_owned()));
+            let run = dir.and_then(|d| agentapi::RunBrief::for_dir(&d, targets));
+            let verdict = agentapi::should_run(&st, lane.as_deref(), run.as_ref(), &cfg);
             if json {
                 println!("{}", serde_json::to_string(&verdict)?);
             } else if verdict.go {

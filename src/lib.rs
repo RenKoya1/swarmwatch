@@ -11,4 +11,5 @@ pub mod mcp;
 pub mod model;
 pub mod privacy;
 pub mod rules;
+pub mod testruns;
 pub mod util;

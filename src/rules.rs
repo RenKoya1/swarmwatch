@@ -2,7 +2,8 @@ use crate::classify::{Kind, classify, in_temp_dir};
 use crate::config::Config;
 use crate::groups::{top_by_cpu, top_by_memory};
 use crate::model::{Snapshot, human_bytes, human_duration};
-use crate::privacy::summarize_command;
+use crate::privacy::{plain_label, summarize_command};
+use crate::testruns::{self, test_targets};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -51,6 +52,7 @@ pub fn evaluate(s: &Snapshot, cfg: &Config) -> Vec<Finding> {
     orphan_dev_processes(s, cfg, &held, &mut out);
     long_slot_holds(s, cfg, &mut out);
     long_test_runs(s, cfg, &held, &mut out);
+    duplicate_test_runs(s, cfg, &mut out);
     docker_vm(s, cfg, &mut out);
     pressure(s, cfg, &mut out);
     out.extend(problem_findings(s));
@@ -199,38 +201,52 @@ pub fn busy_ratio(s: &Snapshot, pid: u32) -> f64 {
 /// True when a vitest/jest command names no test file or directory. A `-t`
 /// name pattern still loads every file, so it does not count as a filter.
 pub fn runs_whole_suite(command: &str) -> bool {
-    let words: Vec<&str> = command.split_whitespace().collect();
-    let Some(start) = words
-        .iter()
-        .position(|w| w.ends_with("vitest") || w.ends_with("vitest.mjs") || *w == "jest")
-    else {
-        return false;
-    };
-    let mut i = start + 1;
-    while i < words.len() {
-        let w = words[i];
-        match w {
-            "|" | "&&" | ";" | "||" => break,
-            "run" | "related" => {}
-            "--dir" | "--root" => return false,
-            "--config" | "-c" | "-t" | "--testNamePattern" | "--reporter" | "--project" | "--maxWorkers" => {
-                i += 1;
-                if let Some(quote) = words
-                    .get(i)
-                    .and_then(|v| v.chars().next())
-                    .filter(|c| *c == '\'' || *c == '"')
-                {
-                    while i < words.len() && !(words[i].len() > 1 && words[i].ends_with(quote)) {
-                        i += 1;
-                    }
-                }
-            }
-            _ if w.starts_with('-') || w.contains('>') => {}
-            _ => return false,
-        }
-        i += 1;
+    test_targets(command).is_some_and(|t| t.is_empty())
+}
+
+fn duplicate_test_runs(s: &Snapshot, cfg: &Config, out: &mut Vec<Finding>) {
+    let runs = testruns::runs(s, cfg);
+    for group in testruns::overlapping_groups(&runs) {
+        let same_checkout = group.iter().all(|r| r.checkout == group[0].checkout);
+        let mut pids: Vec<u32> = group.iter().map(|r| r.pid).collect();
+        pids.sort();
+        let dir = plain_label(&group[0].rel_dir);
+        let lines: Vec<String> = group
+            .iter()
+            .map(|r| {
+                let targets = if r.targets.is_empty() {
+                    "whole suite".into()
+                } else {
+                    r.targets.join(" ")
+                };
+                format!("{} [{}] for {}", r.owner, targets, human_duration(r.age_secs))
+            })
+            .collect();
+        let advice = if same_checkout {
+            "They test the same code: one result is enough, so the later ones can wait."
+        } else {
+            "They test different checkouts, so each result counts, but they compete for the same cores."
+        };
+        out.push(Finding {
+            id: format!("dup:{}", pids.iter().map(u32::to_string).collect::<Vec<_>>().join("-")),
+            tier: Tier::Info,
+            title: format!("{} test runs overlap in {}", group.len(), dir),
+            detail: format!("{} {}", lines.join("; "), advice),
+            summary: format!(
+                "{} test runs of overlapping targets in package {} ({}). {}",
+                group.len(),
+                dir,
+                if same_checkout {
+                    "same checkout"
+                } else {
+                    "different checkouts"
+                },
+                advice
+            ),
+            action: None,
+            reclaim_bytes: 0,
+        });
     }
-    true
 }
 
 fn long_test_runs(s: &Snapshot, cfg: &Config, held: &HashSet<u32>, out: &mut Vec<Finding>) {

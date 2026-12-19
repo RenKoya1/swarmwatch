@@ -408,3 +408,43 @@ fn the_ai_prompt_carries_no_argument_values() {
         "the prompt should still say what ran:\n{prompt}"
     );
 }
+
+fn runner(pid: u32, ppid: u32, root: &str, cwd: &str, args: &[&str], age: u64) -> Proc {
+    let mut cmd = vec!["node", "/w/node_modules/vitest/vitest.mjs"];
+    cmd.extend_from_slice(args);
+    let mut proc = p(pid, ppid, "node", &cmd, age);
+    proc.cwd = Some(cwd.into());
+    proc.repo_root = Some(root.into());
+    proc
+}
+
+#[test]
+fn overlapping_test_runs_are_reported_with_their_checkout() {
+    let mut s = machine();
+    s.processes.extend([
+        runner(
+            3001,
+            650,
+            "/w/a",
+            "/w/a/functions-main",
+            &["run", "src/studio"],
+            5 * MIN,
+        ),
+        runner(
+            3002,
+            650,
+            "/w/a",
+            "/w/a/functions-main",
+            &["run", "src/studio/x.test.ts"],
+            2 * MIN,
+        ),
+        runner(3003, 650, "/w/b", "/w/b/functions-main", &["run"], 3 * MIN),
+        runner(3004, 650, "/w/a", "/w/a/frontend", &["run", "src/studio"], 3 * MIN),
+    ]);
+    let findings = evaluate(&s, &Config::default());
+    let dups: Vec<_> = findings.iter().filter(|f| f.id.starts_with("dup:")).collect();
+    assert_eq!(dups.len(), 1, "{dups:?}");
+    assert_eq!(dups[0].id, "dup:3001-3002-3003");
+    assert!(dups[0].summary.contains("different checkouts"), "{}", dups[0].summary);
+    assert!(!dups[0].summary.contains("/w/"), "no paths in the summary");
+}

@@ -151,6 +151,7 @@ fn worker(cfg: Config, rx: Receiver<Request>, publish: impl Fn(View)) {
     };
     let mut collector = Collector::new();
     let mut attempted: HashSet<String> = HashSet::new();
+    let mut announced: HashSet<String> = HashSet::new();
     let mut cleaned: Vec<String> = Vec::new();
     let mut anomalous_checks = 0u32;
     let mut last_diagnosis_at: Option<Instant> = None;
@@ -161,7 +162,12 @@ fn worker(cfg: Config, rx: Receiver<Request>, publish: impl Fn(View)) {
     loop {
         let s = collector.snapshot(&cfg);
         let findings = evaluate(&s, &cfg);
-        let _ = swarmwatch::agentapi::write_state(&swarmwatch::agentapi::status_from(&s, &findings));
+        let _ = swarmwatch::agentapi::write_state(&swarmwatch::agentapi::status_from(&s, &findings, &cfg));
+        for f in findings.iter().filter(|f| f.id.starts_with("dup:")) {
+            if announced.insert(f.id.clone()) {
+                notify(&f.title);
+            }
+        }
 
         if cfg.auto_apply && !paused {
             let mut freed = 0u64;
