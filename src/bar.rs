@@ -365,6 +365,10 @@ fn icon() -> Icon {
     Icon::from_rgba(rgba, N, N).expect("valid icon")
 }
 
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
 pub fn install_launch_agent() -> Result<()> {
     let exe = std::env::current_exe()?;
     let home = dirs::home_dir().context("no home directory")?;
@@ -383,13 +387,16 @@ pub fn install_launch_agent() -> Result<()> {
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>ProcessType</key><string>Interactive</string>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>{path}</string></dict>
   <key>StandardOutPath</key><string>{log}</string>
   <key>StandardErrorPath</key><string>{log}</string>
 </dict>
 </plist>
 "#,
         exe = exe.display(),
-        log = log.display()
+        log = log.display(),
+        // launchd starts jobs with a minimal PATH; keep the one the AI and docker CLIs were found on.
+        path = xml_escape(&std::env::var("PATH").unwrap_or_default()),
     );
     std::fs::write(&plist, body)?;
     println!("Wrote {}", plist.display());

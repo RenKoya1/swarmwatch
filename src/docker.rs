@@ -22,10 +22,12 @@ pub fn read(processes: &[Proc], c: &ClassifyConfig) -> Option<DockerState> {
         vm_pid: Some(vm.pid),
         vm_bytes: vm.memory_bytes(),
         containers: Vec::new(),
+        containers_known: false,
     };
     let Some(ps) = docker(&["ps", "--format", "{{json .}}"]) else {
         return Some(state);
     };
+    state.containers_known = true;
     let ids: Vec<(String, String)> = ps
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())

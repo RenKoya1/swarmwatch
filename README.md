@@ -6,12 +6,15 @@ A macOS menu bar app for people who run many AI coding agents at once (Claude Co
 
 ## What it does
 
-- **Shows where the load comes from, by owner.** Every process is attributed to the nearest AI agent above it (`claude @my-repo (pid 123)`), else to its app. Memory is the macOS physical footprint, the number Activity Monitor shows, not RSS.
+- **Shows where the load comes from, by owner.** Every process is attributed to the nearest AI agent above it (`claude @my-repo (pid 123)`), else to its app. Per-process memory is the macOS physical footprint, the number Activity Monitor shows, not RSS. Machine memory "used" is Activity Monitor's Memory Used (app + wired + compressed); "available" is the rest, file cache included; the kernel's memory-pressure level is checked too.
 - **Cleans up leftovers automatically, from facts only.** A process tree is stopped without asking only when all of these hold:
   - its parent has exited (it was re-parented to launchd);
   - it is development tooling (test runner, tsx script, dev server, emulator, test browser, typecheck, or an inline `node -e` from a temp dir);
   - it is older than `orphan_min_age_secs` (1 hour by default);
+  - it is not a launchd job (those have parent pid 1 by design);
   - nothing in its tree holds a heavy-run slot or matches `never_touch`.
+
+  When a configured heavy-slot command cannot be read, or the docker CLI cannot list containers, swarmwatch says so in the menu and holds back the advice that would depend on it.
 
   Stopping is SIGTERM first, SIGKILL after 5 seconds, and it is refused if the pid now belongs to another process.
 - **Proposes, and acts only on your click:**
@@ -45,7 +48,7 @@ swarmwatch config            # write the settings file and print its path
 
 ## Settings
 
-`swarmwatch config` writes `~/Library/Application Support/swarmwatch/config.toml`. Any key you leave out keeps its default, so a settings file can be as short as one line. See [config.example.toml](config.example.toml) for every option, including:
+`swarmwatch config` writes `~/Library/Application Support/swarmwatch/config.toml` (or the file `$SWARMWATCH_CONFIG` names). Any key you leave out keeps its default, so a settings file can be as short as one line. `install-agent` copies your current `PATH` into the LaunchAgent, so the AI and docker CLIs you use in a terminal are found at login too. See [config.example.toml](config.example.toml) for every option, including:
 
 - `never_touch`: substrings of command lines that are never stopped or proposed (your own long-running tools, a project folder);
 - `classify.agent_names` / `classify.dev_tool_patterns`: teach it your agents and your dev tools;

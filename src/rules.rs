@@ -48,6 +48,7 @@ pub fn evaluate(s: &Snapshot, cfg: &Config) -> Vec<Finding> {
     long_test_runs(s, cfg, &held, &mut out);
     docker_vm(s, cfg, &mut out);
     pressure(s, cfg, &mut out);
+    out.extend(problem_findings(s));
     out.sort_by(|a, b| a.tier.cmp(&b.tier).then(b.reclaim_bytes.cmp(&a.reclaim_bytes)));
     out
 }
@@ -70,7 +71,15 @@ fn short(cmd: &str, max: usize) -> String {
 }
 
 fn orphan_dev_processes(s: &Snapshot, cfg: &Config, held: &HashSet<u32>, out: &mut Vec<Finding>) {
-    for p in s.processes.iter().filter(|p| p.ppid == 1) {
+    // Without the slot list, a slot holder cannot be told from a leftover.
+    if s.slots_unreadable {
+        return;
+    }
+    for p in s
+        .processes
+        .iter()
+        .filter(|p| p.ppid == 1 && !s.launchd_jobs.contains(&p.pid))
+    {
         let kind = classify(p, &cfg.classify);
         if !kind.is_dev_tooling() {
             continue;
@@ -245,7 +254,7 @@ fn long_test_runs(s: &Snapshot, cfg: &Config, held: &HashSet<u32>, out: &mut Vec
 
 fn docker_vm(s: &Snapshot, cfg: &Config, out: &mut Vec<Finding>) {
     let Some(d) = &s.docker else { return };
-    if d.vm_bytes < cfg.docker_vm_min_bytes {
+    if d.vm_bytes < cfg.docker_vm_min_bytes || !d.containers_known {
         return;
     }
     let used: u64 = d.containers.iter().map(|c| c.mem_bytes).sum();
@@ -316,7 +325,7 @@ fn pressure(s: &Snapshot, cfg: &Config, out: &mut Vec<Finding>) {
             reclaim_bytes: 0,
         });
     }
-    if available_ratio(s) < cfg.thresholds.memory_available_info {
+    if available_ratio(s) < cfg.thresholds.memory_available_info || s.mem_pressure >= 2 {
         let top: Vec<String> = top_by_memory(s, 5, &cfg.classify)
             .iter()
             .map(|g| format!("{} {}", g.label, human_bytes(g.memory_bytes)))
@@ -325,9 +334,14 @@ fn pressure(s: &Snapshot, cfg: &Config, out: &mut Vec<Finding>) {
             id: "pressure:memory".into(),
             tier: Tier::Info,
             title: format!(
-                "{} of {} memory available",
+                "{} of {} memory available{}",
                 human_bytes(s.mem_available),
-                human_bytes(s.mem_total)
+                human_bytes(s.mem_total),
+                match s.mem_pressure {
+                    4 => ", kernel reports critical pressure",
+                    2 => ", kernel reports memory pressure",
+                    _ => "",
+                }
             ),
             detail: format!("Largest memory users: {}", top.join(", ")),
             action: None,
@@ -340,4 +354,21 @@ pub fn is_anomalous(s: &Snapshot, cfg: &Config) -> bool {
     let cores = s.cores.max(1) as f64;
     s.load[0] > cores * cfg.thresholds.load_per_core_anomaly
         || available_ratio(s) < cfg.thresholds.memory_available_anomaly
+        || s.mem_pressure >= 2
+}
+
+/// Integrations that failed, shown so a silent gap is visible.
+pub fn problem_findings(s: &Snapshot) -> Vec<Finding> {
+    s.problems
+        .iter()
+        .enumerate()
+        .map(|(i, p)| Finding {
+            id: format!("problem:{i}"),
+            tier: Tier::Info,
+            title: p.clone(),
+            detail: "Check the command in the settings file, and that it is on the PATH swarmwatch runs with.".into(),
+            action: None,
+            reclaim_bytes: 0,
+        })
+        .collect()
 }

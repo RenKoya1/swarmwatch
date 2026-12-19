@@ -63,18 +63,63 @@ impl Collector {
             })
             .collect();
         let load = System::load_average();
+        let mut problems = Vec::new();
         let docker = docker::read(&processes, &cfg.classify);
+        if docker.as_ref().is_some_and(|d| !d.containers_known) {
+            problems.push("Docker VM is running but the docker CLI could not list containers".to_string());
+        }
+        let (slot_holds, slots_unreadable) = match heavyslot::read(&cfg.heavy_slot) {
+            Ok(holds) => (holds, false),
+            Err(e) => {
+                problems.push(format!("Heavy-slot status unreadable, automatic cleanup paused: {e}"));
+                (Vec::new(), true)
+            }
+        };
+        let mem_total = self.sys.total_memory();
+        let mem_used = self.sys.used_memory().min(mem_total);
         Snapshot {
             taken_at: now_secs(),
             cores: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
             load: [load.one, load.five, load.fifteen],
-            mem_total: self.sys.total_memory(),
-            mem_used: self.sys.used_memory(),
-            mem_available: self.sys.available_memory(),
+            mem_total,
+            mem_used,
+            mem_available: mem_total - mem_used,
             swap_used: self.sys.used_swap(),
+            mem_pressure: sysctl_i32("kern.memorystatus_vm_pressure_level")
+                .map(|v| v as u8)
+                .unwrap_or(0),
             processes,
-            slot_holds: heavyslot::read(&cfg.heavy_slot).unwrap_or_default(),
+            slot_holds,
+            slots_unreadable,
+            launchd_jobs: launchd_job_pids(),
             docker,
+            problems,
         }
     }
+}
+
+/// First column of `launchctl list`: the pid of each running job in this user's domain.
+fn launchd_job_pids() -> Vec<u32> {
+    let argv = ["launchctl".to_string(), "list".to_string()];
+    crate::util::run(&argv, None, std::time::Duration::from_secs(10))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_whitespace().next()?.parse().ok())
+        .collect()
+}
+
+fn sysctl_i32(name: &str) -> Option<i32> {
+    let cname = std::ffi::CString::new(name).ok()?;
+    let mut value: i32 = 0;
+    let mut size = std::mem::size_of::<i32>();
+    let rc = unsafe {
+        libc::sysctlbyname(
+            cname.as_ptr(),
+            (&mut value as *mut i32).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (rc == 0).then_some(value)
 }

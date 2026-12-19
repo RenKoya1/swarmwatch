@@ -205,8 +205,11 @@ pub fn data_dir() -> PathBuf {
     dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("swarmwatch")
 }
 
+/// `$SWARMWATCH_CONFIG` when set, else `config.toml` in the data directory.
 pub fn config_path() -> PathBuf {
-    data_dir().join("config.toml")
+    std::env::var_os("SWARMWATCH_CONFIG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| data_dir().join("config.toml"))
 }
 
 impl Config {

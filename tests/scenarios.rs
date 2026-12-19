@@ -169,7 +169,10 @@ fn machine() -> Snapshot {
             vm_pid: Some(900),
             vm_bytes: 42 * GIB,
             containers,
+            containers_known: true,
         }),
+        mem_pressure: 1,
+        ..Default::default()
     }
 }
 
@@ -320,4 +323,46 @@ fn the_example_config_matches_the_defaults() {
     assert_eq!(json(&example.menu).unwrap(), json(&defaults.menu).unwrap());
     assert_eq!(example.ai.language, defaults.ai.language);
     assert_eq!(example.orphan_min_age_secs, defaults.orphan_min_age_secs);
+}
+
+#[test]
+fn nothing_is_stopped_while_the_slot_list_is_unreadable() {
+    let mut s = machine();
+    s.slots_unreadable = true;
+    s.problems.push("Heavy-slot status unreadable".into());
+    assert!(auto_pids(&s, &Config::default()).is_empty());
+    assert!(
+        evaluate(&s, &Config::default())
+            .iter()
+            .any(|f| f.id.starts_with("problem:"))
+    );
+}
+
+#[test]
+fn launchd_jobs_are_not_leftovers() {
+    let mut s = machine();
+    s.launchd_jobs = vec![400];
+    assert!(!auto_pids(&s, &Config::default()).contains(&400));
+}
+
+#[test]
+fn unknown_containers_give_no_docker_advice() {
+    let mut s = machine();
+    let d = s.docker.as_mut().unwrap();
+    d.containers.clear();
+    d.containers_known = false;
+    assert!(
+        !evaluate(&s, &Config::default())
+            .iter()
+            .any(|f| f.id.starts_with("docker:"))
+    );
+}
+
+#[test]
+fn kernel_memory_pressure_is_reported_even_with_free_memory() {
+    let mut s = machine();
+    s.mem_pressure = 2;
+    let cfg = Config::default();
+    assert!(evaluate(&s, &cfg).iter().any(|f| f.id == "pressure:memory"));
+    assert!(swarmwatch::rules::is_anomalous(&s, &cfg));
 }

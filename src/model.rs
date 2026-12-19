@@ -59,6 +59,8 @@ pub struct DockerState {
     pub vm_pid: Option<u32>,
     pub vm_bytes: u64,
     pub containers: Vec<Container>,
+    /// False when the docker CLI could not list containers; `containers` is then unknown.
+    pub containers_known: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -67,12 +69,22 @@ pub struct Snapshot {
     pub cores: usize,
     pub load: [f64; 3],
     pub mem_total: u64,
+    /// App memory + wired + compressed: Activity Monitor's "Memory Used".
     pub mem_used: u64,
+    /// `mem_total - mem_used`: what apps can still get, file cache included.
     pub mem_available: u64,
     pub swap_used: u64,
+    /// Kernel memory pressure: 1 normal, 2 warning, 4 critical, 0 unknown.
+    pub mem_pressure: u8,
     pub processes: Vec<Proc>,
     pub slot_holds: Vec<SlotHold>,
+    /// A heavy-slot command is configured but could not be read: live work is unknown.
+    pub slots_unreadable: bool,
+    /// Pids launchd runs as jobs: their parent is pid 1 by design, not because it exited.
+    pub launchd_jobs: Vec<u32>,
     pub docker: Option<DockerState>,
+    /// Integrations that failed during this snapshot, for display.
+    pub problems: Vec<String>,
 }
 
 impl Snapshot {
