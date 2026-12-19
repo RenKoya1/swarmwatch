@@ -366,3 +366,45 @@ fn kernel_memory_pressure_is_reported_even_with_free_memory() {
     assert!(evaluate(&s, &cfg).iter().any(|f| f.id == "pressure:memory"));
     assert!(swarmwatch::rules::is_anomalous(&s, &cfg));
 }
+
+#[test]
+fn the_ai_prompt_carries_no_argument_values() {
+    let mut s = machine();
+    let secret_cmds: [&[&str]; 4] = [
+        &["node", "/w/node_modules/vitest/vitest.mjs", "run", "--token=hunter2"],
+        &["psql", "postgresql://admin:hunter2@db.internal:5432/app"],
+        &["node", "-e", "const key='plainsecretvalue'"],
+        &["git", "clone", "https://user:ghtoken123@github.com/x/y"],
+    ];
+    for (i, cmd) in secret_cmds.iter().enumerate() {
+        let mut leftover = p(2000 + i as u32, 1, cmd[0], cmd, 2 * DAY);
+        leftover.cwd = Some("/private/tmp/secret-project-hunter2".into());
+        s.processes.push(leftover);
+    }
+    s.slot_holds.push(SlotHold {
+        lane: "heavy".into(),
+        pid: 700,
+        command: "pnpm exec vitest run --password hunter2 https://x:ghtoken123@h".into(),
+        cwd: "/Users/someone/secret-project-hunter2".into(),
+        granted_at: (NOW - 40 * MIN) as f64,
+    });
+    s.problems
+        .push("docker exited: Authorization: Bearer abc.def.ghi".into());
+    let cfg = Config::default();
+    let prompt = swarmwatch::diagnose::prompt(&s, &evaluate(&s, &cfg), &cfg);
+    for secret in [
+        "hunter2",
+        "ghtoken123",
+        "plainsecretvalue",
+        "abc.def.ghi",
+        "admin:",
+        "/Users/",
+        "/private/tmp",
+    ] {
+        assert!(!prompt.contains(secret), "prompt leaked {secret:?}:\n{prompt}");
+    }
+    assert!(
+        prompt.contains("vitest run"),
+        "the prompt should still say what ran:\n{prompt}"
+    );
+}

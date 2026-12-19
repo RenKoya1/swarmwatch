@@ -72,6 +72,9 @@ pub fn run(cfg: Config) -> Result<()> {
 
     let mut tray: Option<TrayIcon> = None;
     let mut clicks: HashMap<MenuId, Click> = HashMap::new();
+    // Every menu or title update makes the system's MenuBarAgent re-render; skip unchanged ones.
+    let mut shown_title = String::new();
+    let mut shown_menu = String::new();
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
@@ -89,10 +92,17 @@ pub fn run(cfg: Config) -> Result<()> {
             }
             Event::UserEvent(UiEvent::View(view)) => {
                 if let Some(t) = &tray {
-                    let (menu, map) = build_menu(&view);
-                    clicks = map;
-                    t.set_menu(Some(Box::new(menu)));
-                    t.set_title(Some(view.title.as_str()));
+                    let fingerprint = menu_text(&view);
+                    if fingerprint != shown_menu {
+                        let (menu, map) = build_menu(&view);
+                        clicks = map;
+                        t.set_menu(Some(Box::new(menu)));
+                        shown_menu = fingerprint;
+                    }
+                    if view.title != shown_title {
+                        t.set_title(Some(view.title.as_str()));
+                        shown_title = view.title.clone();
+                    }
                 }
             }
             Event::UserEvent(UiEvent::Menu(e)) => match clicks.get(&e.id).cloned() {
@@ -234,6 +244,25 @@ fn worker(cfg: Config, rx: Receiver<Request>, publish: impl Fn(View)) {
     }
 }
 
+/// What the menu would show, with numbers rounded so small swings do not count as a change.
+fn menu_text(v: &View) -> String {
+    let gib = |b: u64| (b as f64 / (1u64 << 30) as f64).round() as u64;
+    let mut out = format!("{}|{}|{:?}|", v.paused, v.cleaned.join(";"), v.diagnosis);
+    for g in v.cpu.iter().chain(v.memory.iter()) {
+        out.push_str(&format!(
+            "{}:{}:{};",
+            g.label,
+            (g.cpu_percent / 25.0).round(),
+            gib(g.memory_bytes)
+        ));
+    }
+    for f in &v.findings {
+        out.push_str(&format!("{}:{:?}:{}:{};", f.id, f.tier, f.title, gib(f.reclaim_bytes)));
+    }
+    out.push_str(&v.summary);
+    out
+}
+
 fn view(
     s: &Snapshot,
     findings: &[Finding],
@@ -248,7 +277,7 @@ fn view(
     View {
         title: format!("{mark}{:.0}/{} {}", s.load[0], s.cores, human_bytes(s.mem_available)),
         summary: format!(
-            "Load {:.1} on {} cores · {} free of {} · swap {}",
+            "Load {:.0} on {} cores · {} free of {} · swap {}",
             s.load[0],
             s.cores,
             human_bytes(s.mem_available),

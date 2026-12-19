@@ -2,6 +2,7 @@ use crate::classify::{Kind, classify, in_temp_dir};
 use crate::config::Config;
 use crate::groups::{top_by_cpu, top_by_memory};
 use crate::model::{Snapshot, human_bytes, human_duration};
+use crate::privacy::summarize_command;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -35,7 +36,11 @@ pub struct Finding {
     pub id: String,
     pub tier: Tier,
     pub title: String,
+    /// Shown on this machine only; may contain full command lines.
     pub detail: String,
+    /// The only text about this finding that is sent to the AI: built from
+    /// names and numbers, never from argument values (see `privacy`).
+    pub summary: String,
     pub action: Option<Action>,
     pub reclaim_bytes: u64,
 }
@@ -119,6 +124,14 @@ fn orphan_dev_processes(s: &Snapshot, cfg: &Config, held: &HashSet<u32>, out: &m
                 human_bytes(reclaim),
                 short(&p.command_line(), 140)
             ),
+            summary: format!(
+                "Leftover {} whose parent exited {} ago, {} processes, {}: {}",
+                kind.label(),
+                human_duration(p.age_secs(s.taken_at)),
+                tree.len(),
+                human_bytes(reclaim),
+                summarize_command(&p.command_line())
+            ),
             action: Some(Action::KillTree {
                 pid: p.pid,
                 started_at: p.started_at,
@@ -152,6 +165,14 @@ fn long_slot_holds(s: &Snapshot, cfg: &Config, out: &mut Vec<Finding>) {
                 "{} in {} (busiest process {:.0}% of one core on average).{}",
                 short(&h.command, 140),
                 h.cwd,
+                busy * 100.0,
+                scope
+            ),
+            summary: format!(
+                "{} slot held for {} by `{}` (busiest process {:.0}% of one core on average).{}",
+                h.lane,
+                human_duration(held_for),
+                summarize_command(&h.command),
                 busy * 100.0,
                 scope
             ),
@@ -243,6 +264,13 @@ fn long_test_runs(s: &Snapshot, cfg: &Config, held: &HashSet<u32>, out: &mut Vec
                 busy_ratio(s, p.pid) * 100.0,
                 scope
             ),
+            summary: format!(
+                "Test run going for {}: `{}` (busiest process {:.0}% of one core on average).{}",
+                human_duration(age),
+                summarize_command(&line),
+                busy_ratio(s, p.pid) * 100.0,
+                scope
+            ),
             action: Some(Action::KillTree {
                 pid: p.pid,
                 started_at: p.started_at,
@@ -265,6 +293,7 @@ fn docker_vm(s: &Snapshot, cfg: &Config, out: &mut Vec<Finding>) {
             tier: Tier::Propose,
             title: format!("Docker VM holds {} with no container running", human_bytes(d.vm_bytes)),
             detail: "Quitting Docker Desktop returns the memory; open it again when a container is needed.".into(),
+            summary: format!("Docker VM holds {} with no container running", human_bytes(d.vm_bytes)),
             action: Some(Action::QuitDockerDesktop),
             reclaim_bytes: d.vm_bytes,
         });
@@ -296,6 +325,15 @@ fn docker_vm(s: &Snapshot, cfg: &Config, out: &mut Vec<Finding>) {
             projects.join(", "),
             always
         ),
+        summary: format!(
+            "{} quiet containers ({} projects, {} restart with Docker) use {} and {:.0}% CPU inside a {} Docker VM",
+            d.containers.len(),
+            projects.len(),
+            always,
+            human_bytes(used),
+            cpu,
+            human_bytes(d.vm_bytes)
+        ),
         action: Some(Action::StopContainers { names: d.containers.iter().map(|c| c.name.clone()).collect() }),
         reclaim_bytes: d.vm_bytes.saturating_sub(used),
     });
@@ -320,6 +358,7 @@ fn pressure(s: &Snapshot, cfg: &Config, out: &mut Vec<Finding>) {
             id: "pressure:cpu".into(),
             tier: Tier::Info,
             title: format!("Load {:.0} on {} cores", s.load[0], s.cores),
+            summary: format!("Load {:.0} on {} cores", s.load[0], s.cores),
             detail: format!("Largest CPU users: {}", top.join(", ")),
             action: None,
             reclaim_bytes: 0,
@@ -342,6 +381,12 @@ fn pressure(s: &Snapshot, cfg: &Config, out: &mut Vec<Finding>) {
                     2 => ", kernel reports memory pressure",
                     _ => "",
                 }
+            ),
+            summary: format!(
+                "{} of {} memory available, kernel pressure level {}",
+                human_bytes(s.mem_available),
+                human_bytes(s.mem_total),
+                s.mem_pressure
             ),
             detail: format!("Largest memory users: {}", top.join(", ")),
             action: None,
@@ -367,6 +412,9 @@ pub fn problem_findings(s: &Snapshot) -> Vec<Finding> {
             tier: Tier::Info,
             title: p.clone(),
             detail: "Check the command in the settings file, and that it is on the PATH swarmwatch runs with.".into(),
+            summary:
+                "An integration (heavy-run slots or Docker) could not be read; advice depending on it is held back"
+                    .into(),
             action: None,
             reclaim_bytes: 0,
         })

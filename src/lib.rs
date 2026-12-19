@@ -7,5 +7,6 @@ pub mod docker;
 pub mod groups;
 pub mod heavyslot;
 pub mod model;
+pub mod privacy;
 pub mod rules;
 pub mod util;

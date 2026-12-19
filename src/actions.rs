@@ -70,14 +70,24 @@ pub fn journal(finding: &Finding, result: &Result<String>) {
         "ok": result.is_ok(),
         "result": match result { Ok(s) => s.clone(), Err(e) => e.to_string() },
     });
-    let _ = std::fs::create_dir_all(data_dir());
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(journal_path())
-    {
+    if let Ok(mut f) = private_file(&journal_path(), true) {
         let _ = writeln!(f, "{entry}");
     }
+}
+
+/// Opens a file only the owner can read: the journal holds full command lines.
+pub fn private_file(path: &std::path::Path, append: bool) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    std::fs::create_dir_all(data_dir())?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(append)
+        .write(true)
+        .truncate(!append)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    Ok(file)
 }
 
 pub fn journal_path() -> std::path::PathBuf {
