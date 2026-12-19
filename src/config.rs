@@ -23,6 +23,7 @@ pub struct Config {
     pub classify: ClassifyConfig,
     pub thresholds: Thresholds,
     pub menu: MenuConfig,
+    pub agent: AgentQueryConfig,
     pub heavy_slot: HeavySlotConfig,
     pub ai: AiConfig,
 }
@@ -108,6 +109,25 @@ impl Default for Thresholds {
     }
 }
 
+/// What `swarmwatch should-run` and the MCP tool tell other agents.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentQueryConfig {
+    /// 1-minute load per core above which agents are told to wait.
+    pub busy_load_per_core: f64,
+    /// The menu bar app's state is used when at most this old; else a fresh scan runs.
+    pub state_max_age_secs: u64,
+}
+
+impl Default for AgentQueryConfig {
+    fn default() -> Self {
+        AgentQueryConfig {
+            busy_load_per_core: 1.5,
+            state_max_age_secs: 120,
+        }
+    }
+}
+
 impl Default for MenuConfig {
     fn default() -> Self {
         MenuConfig {
@@ -166,6 +186,7 @@ impl Default for Config {
             classify: ClassifyConfig::default(),
             thresholds: Thresholds::default(),
             menu: MenuConfig::default(),
+            agent: AgentQueryConfig::default(),
             heavy_slot: HeavySlotConfig::default(),
             ai: AiConfig::default(),
         }

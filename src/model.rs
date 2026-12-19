@@ -78,6 +78,9 @@ pub struct Snapshot {
     pub mem_pressure: u8,
     pub processes: Vec<Proc>,
     pub slot_holds: Vec<SlotHold>,
+    /// Slots per heavy-run lane, when the queue reports them.
+    #[serde(default)]
+    pub slot_capacity: std::collections::BTreeMap<String, u32>,
     /// A heavy-slot command is configured but could not be read: live work is unknown.
     pub slots_unreadable: bool,
     /// Pids launchd runs as jobs: their parent is pid 1 by design, not because it exited.

@@ -3,6 +3,7 @@ mod bar;
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use swarmwatch::actions::apply;
+use swarmwatch::agentapi;
 use swarmwatch::collect::Collector;
 use swarmwatch::config::Config;
 use swarmwatch::diagnose::diagnose;
@@ -47,6 +48,21 @@ enum Cmd {
     Config,
     /// Install a LaunchAgent that starts the menu bar app at login.
     InstallAgent,
+    /// For agents: load, memory, slot use and findings (from the menu bar app's state when fresh).
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// For agents: exit 0 to start a heavy run now, exit 3 to wait (reasons on stdout).
+    ShouldRun {
+        /// Heavy-run lane the run would take, e.g. heavy or quick.
+        #[arg(long)]
+        lane: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// For agents: serve `machine_status` and `should_run` as an MCP server on stdio.
+    Mcp,
 }
 
 fn main() -> Result<()> {
@@ -58,6 +74,28 @@ fn main() -> Result<()> {
     let cfg = Config::load()?;
     match cli.command.unwrap_or(Cmd::Bar) {
         Cmd::Bar => bar::run(cfg),
+        Cmd::Status { json } => {
+            let st = agentapi::current(&cfg);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&st)?);
+            } else {
+                print!("{}", agentapi::render(&st));
+            }
+            Ok(())
+        }
+        Cmd::ShouldRun { lane, json } => {
+            let st = agentapi::current(&cfg);
+            let verdict = agentapi::should_run(&st, lane.as_deref(), &cfg);
+            if json {
+                println!("{}", serde_json::to_string(&verdict)?);
+            } else if verdict.go {
+                println!("go");
+            } else {
+                println!("wait: {}", verdict.reasons.join("; "));
+            }
+            std::process::exit(if verdict.go { 0 } else { 3 });
+        }
+        Cmd::Mcp => swarmwatch::mcp::serve(&cfg),
         Cmd::Snapshot { json } => {
             let s = Collector::new().snapshot(&cfg);
             if json {

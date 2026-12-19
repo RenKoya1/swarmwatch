@@ -161,6 +161,7 @@ fn worker(cfg: Config, rx: Receiver<Request>, publish: impl Fn(View)) {
     loop {
         let s = collector.snapshot(&cfg);
         let findings = evaluate(&s, &cfg);
+        let _ = swarmwatch::agentapi::write_state(&swarmwatch::agentapi::status_from(&s, &findings));
 
         if cfg.auto_apply && !paused {
             let mut freed = 0u64;

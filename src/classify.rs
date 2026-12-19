@@ -67,6 +67,13 @@ pub fn classify(p: &Proc, c: &ClassifyConfig) -> Kind {
     if has("com.apple.virtualization.virtualmachine") {
         return Kind::VirtualMachine;
     }
+    // A shell running `-c "… vitest …"` only wraps the real runner, which is its child.
+    if matches!(
+        basename(&name),
+        "zsh" | "bash" | "sh" | "fish" | "dash" | "ksh" | "tcsh" | "-zsh" | "-bash"
+    ) {
+        return Kind::Other;
+    }
     if has("chrome for testing") || has("chrome-headless-shell") || has(".cache/puppeteer") || has("ms-playwright") {
         return Kind::TestBrowser;
     }
@@ -208,6 +215,13 @@ mod tests {
             k(
                 "Google Chrome",
                 &["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
+            ),
+            Kind::Other
+        );
+        assert_eq!(
+            k(
+                "zsh",
+                &["/bin/zsh", "-c", "source snap.sh && eval 'pnpm exec vitest run'"]
             ),
             Kind::Other
         );

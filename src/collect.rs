@@ -68,11 +68,11 @@ impl Collector {
         if docker.as_ref().is_some_and(|d| !d.containers_known) {
             problems.push("Docker VM is running but the docker CLI could not list containers".to_string());
         }
-        let (slot_holds, slots_unreadable) = match heavyslot::read(&cfg.heavy_slot) {
-            Ok(holds) => (holds, false),
+        let (slots, slots_unreadable) = match heavyslot::read(&cfg.heavy_slot) {
+            Ok(status) => (status, false),
             Err(e) => {
                 problems.push(format!("Heavy-slot status unreadable, automatic cleanup paused: {e}"));
-                (Vec::new(), true)
+                (heavyslot::SlotStatus::default(), true)
             }
         };
         let mem_total = self.sys.total_memory();
@@ -89,7 +89,8 @@ impl Collector {
                 .map(|v| v as u8)
                 .unwrap_or(0),
             processes,
-            slot_holds,
+            slot_holds: slots.holds,
+            slot_capacity: slots.capacity,
             slots_unreadable,
             launchd_jobs: launchd_job_pids(),
             docker,

@@ -56,6 +56,12 @@ docker_busy_cpu_percent = 20.0
 top_owners = 6
 notifications = true
 
+[agent]
+# `should-run` and the MCP tool tell agents to wait above this 1-minute load per core.
+busy_load_per_core = 1.5
+# Use the menu bar app's state when at most this old (seconds); else scan now.
+state_max_age_secs = 120
+
 [heavy_slot]
 # A command printing which processes hold heavy-run slots, as JSON:
 # {"lanes": {"<lane>": {"holding": [{"pid": 1, "command": "...", "cwd": "...", "granted_at": 0.0}]}}}

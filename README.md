@@ -24,6 +24,18 @@ A macOS menu bar app for people who run many AI coding agents at once (Claude Co
 - **Explains.** When load or memory stays above the thresholds for `trigger_after_checks` checks, it runs your AI CLI (`claude -p` by default) on a compact, redacted summary. The AI answers with the bottleneck, which proposals to approve, and how to work differently. The AI never runs actions itself.
 - **Keeps a journal** of every action in `~/Library/Application Support/swarmwatch/journal.jsonl`.
 
+## For agents: ask before a heavy run
+
+The menu bar app writes its latest view to a 0600 state file every check, so these answer from a file read (a fresh scan runs only when the app is not running):
+
+```sh
+swarmwatch should-run --lane heavy && pnpm test   # exit 0 = go, exit 3 = wait (reasons printed)
+swarmwatch status --json                           # load, memory, slot use, findings
+swarmwatch mcp                                     # MCP server (stdio) with machine_status and should_run
+```
+
+Register the MCP server with Claude Code: `claude mcp add swarmwatch -- swarmwatch mcp`. Everything returned is numbers and value-free summaries; no command-line values.
+
 ## Install
 
 ```sh

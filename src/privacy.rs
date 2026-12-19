@@ -137,7 +137,12 @@ pub fn summarize_command(command: &str) -> String {
         }
     }
     flush_others(&mut out, &mut others);
-    out.join(" ")
+    let joined = out.join(" ");
+    if joined.chars().count() > 160 {
+        format!("{}…", joined.chars().take(160).collect::<String>())
+    } else {
+        joined
+    }
 }
 
 /// Keeps text built only from names (owners, kinds, projects) within plain characters.

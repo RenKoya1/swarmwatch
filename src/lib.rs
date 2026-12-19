@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod agentapi;
 pub mod classify;
 pub mod collect;
 pub mod config;
@@ -6,6 +7,7 @@ pub mod diagnose;
 pub mod docker;
 pub mod groups;
 pub mod heavyslot;
+pub mod mcp;
 pub mod model;
 pub mod privacy;
 pub mod rules;
